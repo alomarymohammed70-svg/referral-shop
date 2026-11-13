@@ -1,23 +1,29 @@
 import { Injectable } from '@nestjs/common';
+import { AuthRepository } from '../auth/auth.repository.js';
 
 export interface AuditEvent {
-  actorUserId?: string;
+  actorUserId?: string | undefined;
   action: string;
   entityType: string;
   entityId: string;
-  requestId?: string;
-  metadata?: Record<string, unknown>;
+  requestId?: string | undefined;
+  ipAddress?: string | undefined;
+  metadata?: Record<string, unknown> | undefined;
 }
 
 @Injectable()
 export class AuditService {
-  record(event: AuditEvent): void {
-    // Persistence is intentionally deferred until the audit_logs migration stage.
-    // Never log credentials, OTP values, tokens, or full payout details here.
-    console.info('audit.event', {
+  constructor(private readonly repository: AuthRepository) {}
+
+  async record(event: AuditEvent): Promise<void> {
+    await this.repository.insertAudit({
+      actorUserId: event.actorUserId,
       action: event.action,
       entityType: event.entityType,
       entityId: event.entityId,
+      requestId: event.requestId,
+      ipAddress: event.ipAddress,
+      metadata: event.metadata,
     });
   }
 }

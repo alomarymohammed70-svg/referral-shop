@@ -1,29 +1,30 @@
-# Stage 2 — Foundation outcomes
+# Stage 3 — Authentication, accounts and access control
 
-## Repository foundation
+## Completed
 
-- [x] Monorepo يفصل تطبيق المستخدم ولوحة الإدارة وBackend API وWorker والحزم المشتركة وقاعدة البيانات والاختبارات والتوثيق.
-- [x] إعداد pnpm workspace وNode toolchain مع سياسة lifecycle scripts.
-- [x] إعداد `.gitignore` و`.dockerignore` وREADME واستراتيجية الفروع.
+- [x] Schema وmigration لجداول users وroles وpermissions وuser_roles وrole_permissions.
+- [x] OTP challenges مع hash HMAC، expiry خمس دقائق، خمس محاولات، منع إعادة الاستخدام، إبطال السابق، cooldown 60 ثانية، وحد 3 طلبات خلال 15 دقيقة.
+- [x] Development OTP provider محصور بالتطوير ومنع تشغيله في production.
+- [x] Registration باستخدام E.164 وpassword hash وOTP وreferral code اختياري، مع منع duplicate phone وself-referral ومنح user role فقط.
+- [x] Login باستخدام phone + password مع status checks ورسالة فشل عامة وlogin failure rate limit.
+- [x] Opaque HTTP-only session cookie مع hash في قاعدة البيانات وTTL وإبطال وانتهاء وlogout.
+- [x] SessionGuard وRolesGuard والأدوار الستة المعتمدة دون is_admin.
+- [x] Audit events الأساسية للمصادقة دون تسجيل الأسرار أو OTP/password plaintext.
+- [x] اختبارات OTP وpassword وregistration وlogin وsessions وRBAC وحدود DTO/mass assignment.
+- [x] Migration runner فعلي وجدول schema_migrations.
+- [x] تحقق runtime من DI و`/api/health` و`/docs`.
+- [x] `pnpm build` و`pnpm format:check` و`pnpm test` و`pnpm typecheck`.
+- [x] تقرير المرحلة الثالثة في `docs/stage-3-report.md`.
 
-## Environment and infrastructure
+## Known limitations
 
-- [x] قوالب Development وTesting وProduction دون أسرار أو بيانات إنتاج.
-- [x] Docker Compose لتطوير PostgreSQL، وDockerfile متعدد المراحل للخدمات الخلفية.
-- [x] إعداد اتصال PostgreSQL وDrizzle migrations دون إنشاء جداول أعمال.
-- [x] حد Worker مستقل قابل لاستبدال مزود الطوابير.
-
-## Security foundation
-
-- [x] Security headers وCORS مضبوط وRate limiting مبدئي.
-- [x] Validation للبيئة والمدخلات، ومعالجة أخطاء مركزية، وتسجيل لا يطبع الأسرار.
-- [x] حدود معمارية للمصادقة وRBAC وسجل التدقيق، دون تنفيذ OTP الكامل.
-
-## Verification
-
-- [x] تثبيت التبعيات وتشغيل typecheck/build/test بعد توفر package registry.
-- [x] إضافة اختبار API تأسيسي وفحوصات TypeScript للحزم؛ فحص PostgreSQL الفعلي مؤجل لأن Docker/PostgreSQL غير متاحين في Sandbox.
+- [ ] لا يوجد SMS provider إنتاجي موصول بعد؛ Development OTP ممنوع في production.
+- [ ] PostgreSQL/Docker غير متاحين في Sandbox؛ لم يتم تطبيق migration أو اختبار التسجيل بقاعدة فعلية.
+- [ ] login limiter الحالي process-local ويحتاج Redis أو مخزنًا مشتركًا عند التوسع الأفقي.
+- [ ] endpoints الإدارة التشغيلية لتغيير status وتعيين/سحب roles وقراءة audit لم تُنفذ بعد.
 
 ## Explicitly deferred
 
-لا تشمل هذه المرحلة المنتجات، الطلبات، العمولات، المحفظة، السحب، أو لوحة الإدارة الكاملة.
+لا تشمل المرحلة الثالثة المنتجات، الطلبات، العمولات، المحفظة، Ledger، السحب، المخزون، أو لوحة الإدارة التشغيلية الكاملة.
+
+يجب التوقف هنا وانتظار اعتماد المرحلة الثالثة قبل بدء المرحلة الرابعة.

@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import cors from '@fastify/cors';
+import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -20,6 +21,7 @@ async function bootstrap(): Promise<void> {
   const env = config.get<string>('NODE_ENV', 'development');
 
   await app.register(helmet, { global: true });
+  await app.register(cookie, { secret: config.get<string>('SESSION_SECRET', '') });
   await app.register(cors, {
     origin: getCorsOrigins(
       config.get<string>('CORS_ORIGINS', 'http://localhost:3000,http://localhost:3001'),

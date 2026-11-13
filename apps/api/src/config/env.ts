@@ -12,7 +12,11 @@ const envSchema = z.object({
   DATABASE_SSL: z.enum(['true', 'false']).default('false'),
   SESSION_COOKIE_NAME: z.string().default('webdev_app_session'),
   SESSION_SECRET: z.string().min(32),
-  OTP_PROVIDER: z.string().default('stub'),
+  SESSION_TTL_SECONDS: z.coerce.number().int().positive().default(2_592_000),
+  SESSION_COOKIE_SECURE: z.enum(['true', 'false']).default('false'),
+  SESSION_COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+  OTP_PROVIDER: z.enum(['development', 'sms']).default('development'),
+  OTP_HASH_SECRET: z.string().min(32),
   OTP_TTL_SECONDS: z.coerce.number().int().positive().default(300),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
@@ -25,6 +29,9 @@ export function validateEnv(config: Record<string, unknown>): AppEnv {
   const parsed = envSchema.safeParse(config);
   if (!parsed.success) {
     throw new Error(`Invalid environment configuration: ${parsed.error.message}`);
+  }
+  if (parsed.data.NODE_ENV === 'production' && parsed.data.OTP_PROVIDER !== 'sms') {
+    throw new Error('Development OTP provider is forbidden in production');
   }
   return parsed.data;
 }

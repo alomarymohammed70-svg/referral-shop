@@ -1,5 +1,5 @@
 # PostgreSQL and migrations
 
-تستخدم بيئة التطوير PostgreSQL عبر `docker-compose.yml`. يحتوي `drizzle.config.ts` على إعداد dialect والاتصال، لكن لا توجد جداول أعمال أو migration فعلية في المرحلة الثانية تنفيذًا لتعليمات المشروع.
+تستخدم بيئة التطوير PostgreSQL عبر `docker-compose.yml`. يحتوي `drizzle.config.ts` على إعداد dialect والاتصال. أضيفت في المرحلة الثالثة migration المصادقة `0001_auth_foundation.sql` للمستخدمين والأدوار وOTP والجلسات وسجل التدقيق.
 
-قبل إنشاء أول migration في مرحلة لاحقة، يجب اعتماد مخطط الجداول، ثم تشغيل `pnpm db:generate` ومراجعة SQL الناتج قبل تطبيقه. لا تستخدم أوامر حذف أو إعادة ضبط مدمرة على قاعدة بيانات مشتركة.
+يشغل `pnpm db:migrate` migration المصادقة مرة واحدة ويسجلها في `schema_migrations`. يجب مراجعة SQL الناتج قبل أي migration لاحق. لا تستخدم أوامر حذف أو إعادة ضبط مدمرة على قاعدة بيانات مشتركة.
