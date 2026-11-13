@@ -1,0 +1,28 @@
+{
+  "name": "referralshop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Foundation monorepo for the Referral Shop platform",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=11.25.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @referralshop/api --filter @referralshop/web --filter @referralshop/admin --filter @referralshop/worker dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:watch": "pnpm --filter @referralshop/api test:watch",
+    "lint": "pnpm -r lint",
+    "format:check": "prettier --check .",
+    "format": "prettier --write .",
+    "db:check": "pnpm --filter @referralshop/api db:check",
+    "db:migrate": "pnpm --filter @referralshop/api db:migrate",
+    "db:generate": "pnpm --filter @referralshop/api db:generate"
+  },
+  "devDependencies": {
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2"
+  }
+}
