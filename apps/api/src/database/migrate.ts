@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Client } from 'pg';
 
@@ -11,8 +11,7 @@ const client = new Client({
   ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : undefined,
 });
 
-const migrationName = '0001_auth_foundation.sql';
-const migrationPath = resolve(process.cwd(), '../../database/migrations', migrationName);
+const migrationsDirectory = resolve(process.cwd(), '../../database/migrations');
 
 try {
   await client.connect();
@@ -20,13 +19,20 @@ try {
     name text PRIMARY KEY,
     applied_at timestamptz NOT NULL DEFAULT now()
   )`);
-  const existing = await client.query<{ name: string }>(
-    'SELECT name FROM schema_migrations WHERE name = $1',
-    [migrationName],
-  );
-  if (existing.rowCount) {
-    console.log(`${migrationName} already applied.`);
-  } else {
+  const migrations = (await readdir(migrationsDirectory))
+    .filter((name) => /^\d+_.+\.sql$/.test(name))
+    .sort();
+
+  for (const migrationName of migrations) {
+    const existing = await client.query<{ name: string }>(
+      'SELECT name FROM schema_migrations WHERE name = $1',
+      [migrationName],
+    );
+    if (existing.rowCount) {
+      console.log(`${migrationName} already applied.`);
+      continue;
+    }
+    const migrationPath = resolve(migrationsDirectory, migrationName);
     const sql = await readFile(migrationPath, 'utf8');
     await client.query('BEGIN');
     try {

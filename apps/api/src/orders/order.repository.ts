@@ -1,0 +1,321 @@
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { DatabaseService } from '../database/database.service.js';
+import type { CreateOrderItemDto } from './order.dto.js';
+import type { OrderItemRecord, OrderRecord, OrderStatus } from './order.types.js';
+
+interface CreateOrderInput {
+  userId: string;
+  phoneNumber: string;
+  idempotencyKey: string;
+  requestFingerprint: string;
+  items: CreateOrderItemDto[];
+}
+
+@Injectable()
+export class OrderRepository {
+  constructor(private readonly database: DatabaseService) {}
+
+  async create(input: CreateOrderInput): Promise<{ order: OrderRecord; created: boolean }> {
+    try {
+      const orderId = await this.database.transaction(async (client) => {
+        const existing = await client.query<OrderRow>(
+          'SELECT * FROM orders WHERE user_id = $1 AND idempotency_key = $2 FOR UPDATE',
+          [input.userId, input.idempotencyKey],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].request_fingerprint !== input.requestFingerprint) {
+            throw new ConflictException(
+              'Idempotency key was already used with a different request',
+            );
+          }
+          return { id: existing.rows[0].id, created: false };
+        }
+
+        const normalizedItems = normalizeItems(input.items);
+        if (!normalizedItems.length) throw new BadRequestException('Order must contain items');
+        const pricedItems: PricedItem[] = [];
+        let subtotalCents = 0n;
+        for (const item of normalizedItems) {
+          const product = await client.query<ProductRow>(
+            `SELECT id, name, status, availability_status
+             FROM products WHERE id = $1 FOR SHARE`,
+            [item.productId],
+          );
+          const productRow = product.rows[0];
+          if (!productRow) throw new BadRequestException('Product not found');
+          if (productRow.status !== 'active' || productRow.availability_status !== 'available') {
+            throw new BadRequestException('Product is not available');
+          }
+          const price = await client.query<PriceRow>(
+            `SELECT amount FROM product_price_versions
+             WHERE product_id = $1 AND currency = 'YER' AND valid_from <= now()
+               AND (valid_to IS NULL OR valid_to > now())
+             ORDER BY valid_from DESC LIMIT 1 FOR SHARE`,
+            [item.productId],
+          );
+          const priceRow = price.rows[0];
+          if (!priceRow) throw new BadRequestException('Product has no current price');
+          const unitPriceCents = decimalToCents(priceRow.amount);
+          const lineTotalCents = unitPriceCents * BigInt(item.quantity);
+          subtotalCents += lineTotalCents;
+          pricedItems.push({
+            ...item,
+            productName: productRow.name,
+            unitPrice: centsToDecimal(unitPriceCents),
+            lineTotal: centsToDecimal(lineTotalCents),
+          });
+        }
+
+        const sequence = await client.query<{ seq: string }>(
+          "SELECT nextval('order_number_seq') AS seq",
+        );
+        const orderNumber = `ORD-${new Date().getUTCFullYear()}-${String(sequence.rows[0]!.seq).padStart(6, '0')}`;
+        const subtotal = centsToDecimal(subtotalCents);
+        const result = await client.query<OrderRow>(
+          `INSERT INTO orders
+           (user_id, order_number, idempotency_key, request_fingerprint, status,
+            subtotal, discount_amount, shipping_amount, total_amount, currency,
+            customer_name_snapshot, customer_phone_snapshot, customer_address_snapshot,
+            created_by, updated_by)
+           VALUES ($1, $2, $3, $4, 'PENDING', $5::numeric, 0, 0, $5::numeric, 'YER', NULL, $6, NULL, $1, $1)
+           RETURNING *`,
+          [
+            input.userId,
+            orderNumber,
+            input.idempotencyKey,
+            input.requestFingerprint,
+            subtotal,
+            input.phoneNumber,
+          ],
+        );
+        const order = result.rows[0]!;
+        for (const item of pricedItems) {
+          await client.query(
+            `INSERT INTO order_items
+             (order_id, product_id, product_name_snapshot, unit_price_snapshot, quantity, line_total)
+             VALUES ($1, $2, $3, $4::numeric, $5, $6::numeric)`,
+            [
+              order.id,
+              item.productId,
+              item.productName,
+              item.unitPrice,
+              item.quantity,
+              item.lineTotal,
+            ],
+          );
+        }
+        return { id: order.id, created: true };
+      });
+      const order = await this.findById(orderId.id);
+      if (!order) throw new Error('Created order could not be reloaded');
+      return { order, created: orderId.created };
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const existing = await this.findByUserAndKey(input.userId, input.idempotencyKey);
+        if (!existing) throw error;
+        if (existing.request_fingerprint !== input.requestFingerprint) {
+          throw new ConflictException('Idempotency key was already used with a different request');
+        }
+        return { order: (await this.findById(existing.id)) as OrderRecord, created: false };
+      }
+      throw error;
+    }
+  }
+
+  async listForUser(userId: string): Promise<OrderRecord[]> {
+    const result = await this.database.query<OrderRow>(
+      'SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC, id DESC',
+      [userId],
+    );
+    return Promise.all(result.rows.map((row) => this.loadOrder(row)));
+  }
+
+  async findForUser(userId: string, orderId: string): Promise<OrderRecord | undefined> {
+    const result = await this.database.query<OrderRow>(
+      'SELECT * FROM orders WHERE id = $1 AND user_id = $2 LIMIT 1',
+      [orderId, userId],
+    );
+    return result.rows[0] ? this.loadOrder(result.rows[0]) : undefined;
+  }
+
+  async listForAdmin(): Promise<OrderRecord[]> {
+    const result = await this.database.query<OrderRow>(
+      'SELECT * FROM orders ORDER BY created_at DESC, id DESC',
+    );
+    return Promise.all(result.rows.map((row) => this.loadOrder(row)));
+  }
+
+  async findById(orderId: string): Promise<OrderRecord | undefined> {
+    const result = await this.database.query<OrderRow>(
+      'SELECT * FROM orders WHERE id = $1 LIMIT 1',
+      [orderId],
+    );
+    return result.rows[0] ? this.loadOrder(result.rows[0]) : undefined;
+  }
+
+  async transition(
+    orderId: string,
+    actorUserId: string,
+    nextStatus: OrderStatus,
+    reason?: string,
+  ): Promise<OrderRecord | undefined> {
+    const result = await this.database.transaction(async (client) => {
+      const existing = await client.query<OrderRow>(
+        'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
+        [orderId],
+      );
+      if (!existing.rows[0]) return undefined;
+      const timestamps: Record<OrderStatus, string> = {
+        PENDING: '',
+        APPROVED: 'approved_at = now(),',
+        REJECTED: 'rejected_at = now(), rejection_reason = $3,',
+        COMPLETED: 'completed_at = now(),',
+        CANCELLED: 'cancelled_at = now(), cancellation_reason = $3,',
+      };
+      const values = [nextStatus, actorUserId, reason ?? null, orderId];
+      const updated = await client.query<OrderRow>(
+        `UPDATE orders SET status = $1, updated_by = $2, updated_at = now(), ${timestamps[nextStatus]}
+         WHERE id = $4 RETURNING *`,
+        values,
+      );
+      return updated.rows[0];
+    });
+    return result ? this.loadOrder(result) : undefined;
+  }
+
+  private async findByUserAndKey(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<OrderRow | undefined> {
+    const result = await this.database.query<OrderRow>(
+      'SELECT * FROM orders WHERE user_id = $1 AND idempotency_key = $2 LIMIT 1',
+      [userId, idempotencyKey],
+    );
+    return result.rows[0];
+  }
+
+  private async loadOrder(row: OrderRow): Promise<OrderRecord> {
+    const items = await this.database.query<ItemRow>(
+      'SELECT * FROM order_items WHERE order_id = $1 ORDER BY created_at, id',
+      [row.id],
+    );
+    return { ...mapOrder(row), items: items.rows.map(mapItem) };
+  }
+}
+
+type ProductRow = { id: string; name: string; status: string; availability_status: string };
+type PriceRow = { amount: string };
+type PricedItem = CreateOrderItemDto & {
+  productName: string;
+  unitPrice: string;
+  lineTotal: string;
+};
+type OrderRow = {
+  id: string;
+  user_id: string;
+  order_number: string;
+  idempotency_key: string;
+  request_fingerprint: string;
+  status: OrderStatus;
+  subtotal: string;
+  discount_amount: string;
+  shipping_amount: string;
+  total_amount: string;
+  currency: 'YER';
+  customer_name_snapshot: string | null;
+  customer_phone_snapshot: string;
+  customer_address_snapshot: string | null;
+  created_at: Date;
+  updated_at: Date;
+  approved_at: Date | null;
+  completed_at: Date | null;
+  rejected_at: Date | null;
+  cancelled_at: Date | null;
+  rejection_reason: string | null;
+  cancellation_reason: string | null;
+  created_by: string;
+  updated_by: string;
+};
+type ItemRow = {
+  id: string;
+  order_id: string;
+  product_id: string;
+  product_name_snapshot: string;
+  unit_price_snapshot: string;
+  quantity: number;
+  line_total: string;
+  created_at: Date;
+};
+
+function normalizeItems(items: CreateOrderItemDto[]): CreateOrderItemDto[] {
+  const byProduct = new Map<string, number>();
+  for (const item of items) {
+    if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+      throw new BadRequestException('Quantity must be a positive integer');
+    }
+    byProduct.set(item.productId, (byProduct.get(item.productId) ?? 0) + item.quantity);
+  }
+  return [...byProduct.entries()].map(([productId, quantity]) => ({ productId, quantity }));
+}
+
+function decimalToCents(value: string): bigint {
+  const normalized = value.trim();
+  const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(normalized);
+  if (!match) throw new Error('Invalid database monetary value');
+  return BigInt(match[1]!) * 100n + BigInt((match[2] ?? '').padEnd(2, '0') || '0');
+}
+
+function centsToDecimal(cents: bigint): string {
+  return `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`;
+}
+
+function mapOrder(row: OrderRow): Omit<OrderRecord, 'items'> {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    orderNumber: row.order_number,
+    idempotencyKey: row.idempotency_key,
+    status: row.status,
+    subtotal: row.subtotal,
+    discountAmount: row.discount_amount,
+    shippingAmount: row.shipping_amount,
+    totalAmount: row.total_amount,
+    currency: row.currency,
+    customerNameSnapshot: row.customer_name_snapshot,
+    customerPhoneSnapshot: row.customer_phone_snapshot,
+    customerAddressSnapshot: row.customer_address_snapshot,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    approvedAt: row.approved_at,
+    completedAt: row.completed_at,
+    rejectedAt: row.rejected_at,
+    cancelledAt: row.cancelled_at,
+    rejectionReason: row.rejection_reason,
+    cancellationReason: row.cancellation_reason,
+    createdBy: row.created_by,
+    updatedBy: row.updated_by,
+  };
+}
+
+function mapItem(row: ItemRow): OrderItemRecord {
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    productId: row.product_id,
+    productNameSnapshot: row.product_name_snapshot,
+    unitPriceSnapshot: row.unit_price_snapshot,
+    quantity: row.quantity,
+    lineTotal: row.line_total,
+    createdAt: row.created_at,
+  };
+}
+
+function isUniqueViolation(error: unknown): error is { code: string } {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: string }).code === '23505'
+  );
+}

@@ -1,0 +1,136 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { AuditService } from '../audit/audit.service.js';
+import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
+import { CancelOrderDto, CreateOrderDto, RejectOrderDto } from './order.dto.js';
+import { OrderRepository } from './order.repository.js';
+import { allowedTransitions, type OrderRecord, type OrderStatus } from './order.types.js';
+
+@Injectable()
+export class OrderService {
+  constructor(
+    private readonly repository: OrderRepository,
+    private readonly audit: AuditService,
+  ) {}
+
+  async create(
+    dto: CreateOrderDto,
+    user: AuthenticatedUser,
+    idempotencyKey: string | undefined,
+    context: RequestContext,
+  ) {
+    const key = idempotencyKey?.trim();
+    if (!key || key.length > 128)
+      throw new BadRequestException('A valid Idempotency-Key is required');
+    const result = await this.repository.create({
+      userId: user.id,
+      phoneNumber: user.phoneNumberE164,
+      idempotencyKey: key,
+      requestFingerprint: fingerprint(dto),
+      items: dto.items,
+    });
+    if (result.created) {
+      await this.audit.record({
+        actorUserId: user.id,
+        action: 'order.created',
+        entityType: 'order',
+        entityId: result.order.id,
+        metadata: { orderNumber: result.order.orderNumber, currency: result.order.currency },
+        ...context,
+      });
+    }
+    return result.order;
+  }
+
+  listMine(userId: string) {
+    return this.repository.listForUser(userId);
+  }
+
+  async getMine(userId: string, orderId: string) {
+    const order = await this.repository.findForUser(userId, orderId);
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
+  }
+
+  listAdmin() {
+    return this.repository.listForAdmin();
+  }
+
+  async approve(orderId: string, actorUserId: string, context: RequestContext) {
+    return this.transition(orderId, actorUserId, 'APPROVED', undefined, 'order.approved', context);
+  }
+
+  async reject(orderId: string, dto: RejectOrderDto, actorUserId: string, context: RequestContext) {
+    return this.transition(orderId, actorUserId, 'REJECTED', dto.reason, 'order.rejected', context);
+  }
+
+  async complete(orderId: string, actorUserId: string, context: RequestContext) {
+    return this.transition(
+      orderId,
+      actorUserId,
+      'COMPLETED',
+      undefined,
+      'order.completed',
+      context,
+    );
+  }
+
+  async cancel(orderId: string, dto: CancelOrderDto, actorUserId: string, context: RequestContext) {
+    return this.transition(
+      orderId,
+      actorUserId,
+      'CANCELLED',
+      dto.reason,
+      'order.cancelled',
+      context,
+    );
+  }
+
+  private async transition(
+    orderId: string,
+    actorUserId: string,
+    nextStatus: OrderStatus,
+    reason: string | undefined,
+    auditAction: string,
+    context: RequestContext,
+  ): Promise<OrderRecord> {
+    const current = await this.repository.findById(orderId);
+    if (!current) throw new NotFoundException('Order not found');
+    if (!allowedTransitions[current.status].includes(nextStatus)) {
+      throw new ConflictException(
+        `Cannot transition order from ${current.status} to ${nextStatus}`,
+      );
+    }
+    if ((nextStatus === 'REJECTED' || nextStatus === 'CANCELLED') && !reason?.trim()) {
+      throw new BadRequestException('A reason is required');
+    }
+    const updated = await this.repository.transition(
+      orderId,
+      actorUserId,
+      nextStatus,
+      reason?.trim(),
+    );
+    if (!updated) throw new ConflictException('Order changed before transition could be applied');
+    await this.audit.record({
+      actorUserId,
+      action: auditAction,
+      entityType: 'order',
+      entityId: orderId,
+      metadata: { from: current.status, to: nextStatus, reason: reason?.trim() },
+      ...context,
+    });
+    return updated;
+  }
+}
+
+function fingerprint(dto: CreateOrderDto): string {
+  const items = [...dto.items]
+    .map((item) => ({ productId: item.productId, quantity: item.quantity }))
+    .sort((a, b) => a.productId.localeCompare(b.productId));
+  return createHash('sha256').update(JSON.stringify({ items })).digest('hex');
+}

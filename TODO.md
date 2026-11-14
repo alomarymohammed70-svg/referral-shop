@@ -1,32 +1,26 @@
-# Stage 4 — Products, prices, images and availability
+# Stage 5 — Orders and order lifecycle
 
-## Completed
+## Scope
 
-- [x] إنشاء جدول `products` بالحقول المطلوبة، مع حالات availability `available/unavailable` وحالات المنتج `active/paused/archived`.
-- [x] منع العميل من تحديد `created_by` أو `updated_by` أو أي صلاحية إدارية؛ يحددها الخادم من session actor.
-- [x] إنشاء جدول `product_images` مع `storage_key` و`is_primary` و`sort_order` وforeign key للمنتج.
-- [x] إضافة وحذف الصور وتعيين الصورة الرئيسية وإعادة ترتيب الصور.
-- [x] ضمان عدم وجود أكثر من صورة رئيسية عبر partial unique index وtransactions.
-- [x] إضافة storage abstraction مستقل عن مزود تخزين محدد.
-- [x] إنشاء جدول `product_price_versions` مع amount numeric غير سالب، وcurrency `YER` فقط، و`valid_from/valid_to`.
-- [x] جعل تاريخ الأسعار immutable وإنشاء version جديدة عند تغيير السعر وإغلاق السابق داخل transaction واحدة.
-- [x] منع overlapping price versions عبر PostgreSQL Exclusion Constraint.
-- [x] إضافة public API لعرض المنتجات المتاحة وتفاصيل المنتج والسعر الحالي والصور وحالة التوفر.
-- [x] إضافة admin API لإدارة المنتجات والأسعار والصور.
-- [x] حماية admin API بالأدوار `product_manager` و`system_manager` و`system_owner` فقط.
-- [x] إضافة audit events للمنتجات والأسعار والصور والتوفر والحالات.
-- [x] إضافة اختبارات حقيقية للمنتجات والأسعار والصور وDTO security boundaries وRBAC.
-- [x] تشغيل `pnpm build` و`pnpm typecheck` و`pnpm format:check` و`pnpm test`.
-- [x] تنفيذ API smoke check؛ DI و`/api/health` و`/docs` نجحت، بينما بيانات products تحتاج PostgreSQL غير المتاح في Sandbox.
-- [x] كتابة `docs/stage-4-report.md`.
-
-## Known limitations
-
-- [ ] PostgreSQL/Docker غير متاحين في Sandbox؛ لم يتم تطبيق migration أو اختبار transaction/Exclusion Constraint على قاعدة حقيقية.
-- [ ] لا يوجد object storage provider أو upload flow فعلي؛ يوجد abstraction ويتعامل API مع `storage_key`.
+- [ ] تنفيذ إنشاء الطلب للمستخدم المصادق عليه فقط عبر `POST /api/orders`، مع منع الطلب بدون عناصر.
+- [ ] تنفيذ `orders` و`order_items` مع UUID primary key ورقم طلب unique منفصل.
+- [ ] قراءة السعر الحالي من قاعدة البيانات فقط وحفظ `product_name_snapshot` و`unit_price_snapshot` و`quantity` و`line_total` داخل عناصر الطلب.
+- [ ] حساب `subtotal` و`discount_amount=0` و`shipping_amount=0` و`total_amount` على الخادم باستخدام YER وnumeric/decimal دون floating point.
+- [ ] حفظ customer name/phone/address snapshots وعدم إعادة كتابتها عند تغير بيانات المستخدم.
+- [ ] رفض المنتج غير الموجود أو archived أو paused أو unavailable، ورفض quantity صفر/سالبة، مع عدم تأثير تغييرات المنتج اللاحقة على الطلب.
+- [ ] تنفيذ state machine للحالات `PENDING`, `APPROVED`, `REJECTED`, `COMPLETED`, `CANCELLED` والانتقالات المسموحة فقط.
+- [ ] تنفيذ admin order API للأدوار `order_employee`, `system_manager`, `system_owner` للموافقة والرفض والإكمال والإلغاء المسموح.
+- [ ] تسجيل أسباب الرفض والإلغاء، والتواريخ والفاعل في سجل التدقيق.
+- [ ] إضافة idempotency key unique لكل مستخدم وإنشاء الطلب داخل transaction؛ نفس المفتاح يعيد النتيجة الأصلية.
+- [ ] حماية IDOR بحيث يرى المستخدم طلباته فقط، مع منع DELETE للطلبات.
+- [ ] رفض price/line total/subtotal/total/discount/shipping/commission/balance من العميل عبر DTO validation وserver-owned calculations.
+- [ ] إضافة audit events `order.created`, `order.approved`, `order.rejected`, `order.completed`, `order.cancelled`.
+- [ ] إضافة اختبارات state machine وsnapshots وprice tampering وRBAC وIDOR وidempotency boundaries وvalidation.
+- [ ] تجهيز integration boundaries لـ PostgreSQL transactions/constraints/concurrency دون الادعاء باختبارها فعليًا إن بقي PostgreSQL غير متاح.
+- [x] تصحيح migration runner ليطبق جميع ملفات SQL المرتبة مرة واحدة عبر `schema_migrations`.
+- [ ] تشغيل `pnpm build`, `pnpm typecheck`, `pnpm format:check`, `pnpm test` وAPI smoke checks.
+- [ ] كتابة `docs/stage-5-report.md` ثم التوقف قبل المرحلة السادسة.
 
 ## Explicitly deferred
 
-لا تشمل المرحلة الرابعة Orders أو Checkout أو Commissions أو Wallet أو Ledger أو Withdrawals أو Payments أو stock quantities أو Warehouses أو inventory batches أو inventory movements أو FIFO أو purchase inventory أو reserved stock أو order lifecycle أو لوحة الإدارة الكاملة.
-
-بعد اعتماد المرحلة الرابعة فقط يمكن التخطيط للمرحلة الخامسة. لا يبدأ أي عمل لاحق تلقائيًا.
+لا تنفذ Commission أو Wallet أو Ledger أو Withdrawals أو Payouts أو Payment gateway أو Referral commission أو inventory quantities أو Warehouses أو FIFO أو Inventory movements أو Purchase inventory.
