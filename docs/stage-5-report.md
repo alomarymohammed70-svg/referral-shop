@@ -38,7 +38,7 @@
 
 يحصل كل طلب على `request_fingerprint` من العناصر normalized والمرتبة، إضافة إلى unique idempotency key لكل مستخدم. إعادة نفس المفتاح ونفس fingerprint تعيد الطلب الأصلي ولا تسجل `order.created` مرة ثانية. إعادة المفتاح مع payload مختلف ترفض العملية.
 
-يوجد race-safe database uniqueness داخل transaction. عند حدوث unique violation نتيجة إنشاء متزامن، يعيد repository تحميل الطلب الفائز بدل إنشاء سجل ثانٍ. اختبار PostgreSQL الفعلي للتزامن وقفل الصفوف مؤجل لأن PostgreSQL غير متاح في Sandbox؛ الكود والقيود جاهزة له.
+يوجد race-safe database uniqueness داخل transaction. عند حدوث unique violation نتيجة إنشاء متزامن، يقوم `DatabaseService.transaction` أولًا بعمل `ROLLBACK` وإعادة الخطأ، ثم يمسك `OrderRepository` الخطأ خارج transaction ويعيد تحميل الطلب الفائز من pool connection نظيف. لذلك لا ينفذ SELECT داخل transaction aborted. إذا اختلف `request_fingerprint` يُرفض الطلب الثاني، وإذا تطابق يُعاد نفس order ID وorder number.
 
 ## 5. State machine
 
@@ -114,6 +114,8 @@
 - رفض الانتقالات غير الصحيحة.
 - إلزام أسباب الرفض والإلغاء.
 - RBAC للأدوار الستة ذات الصلة.
+
+أضيف `apps/api/test/orders-postgres.integration.test.ts` لاختبار PostgreSQL حقيقي عند تشغيله بـ `RUN_POSTGRES_INTEGRATION=true` أو عبر `pnpm --filter @referralshop/api test:postgres`. الاختبار ينفذ طلبين متزامنين فعليًا بنفس المفتاح ويتحقق من order واحد وitem واحد وaudit event واحد، ثم يختبر رفض payload مختلف بنفس المفتاح. الاختبار متخطى افتراضيًا في Sandbox لعدم توفر PostgreSQL.
 
 نتائج التحقق:
 

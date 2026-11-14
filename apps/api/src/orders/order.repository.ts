@@ -112,12 +112,16 @@ export class OrderRepository {
       return { order, created: orderId.created };
     } catch (error) {
       if (isUniqueViolation(error)) {
+        // DatabaseService.transaction has already issued ROLLBACK before this catch runs.
+        // The lookup therefore uses a clean pool connection, never an aborted transaction.
         const existing = await this.findByUserAndKey(input.userId, input.idempotencyKey);
         if (!existing) throw error;
         if (existing.request_fingerprint !== input.requestFingerprint) {
           throw new ConflictException('Idempotency key was already used with a different request');
         }
-        return { order: (await this.findById(existing.id)) as OrderRecord, created: false };
+        const order = await this.findById(existing.id);
+        if (!order) throw new Error('Idempotent order disappeared after unique conflict');
+        return { order, created: false };
       }
       throw error;
     }

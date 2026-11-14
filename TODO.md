@@ -16,7 +16,7 @@
 - [ ] رفض price/line total/subtotal/total/discount/shipping/commission/balance من العميل عبر DTO validation وserver-owned calculations.
 - [ ] إضافة audit events `order.created`, `order.approved`, `order.rejected`, `order.completed`, `order.cancelled`.
 - [ ] إضافة اختبارات state machine وsnapshots وprice tampering وRBAC وIDOR وidempotency boundaries وvalidation.
-- [ ] تجهيز integration boundaries لـ PostgreSQL transactions/constraints/concurrency دون الادعاء باختبارها فعليًا إن بقي PostgreSQL غير متاح.
+- [x] إضافة `orders-postgres.integration.test.ts` واختبار PostgreSQL الجاهز للتشغيل عبر `test:postgres`؛ يبقى متخطى في Sandbox عند غياب PostgreSQL.
 - [x] تصحيح migration runner ليطبق جميع ملفات SQL المرتبة مرة واحدة عبر `schema_migrations`.
 - [ ] تشغيل `pnpm build`, `pnpm typecheck`, `pnpm format:check`, `pnpm test` وAPI smoke checks.
 - [ ] كتابة `docs/stage-5-report.md` ثم التوقف قبل المرحلة السادسة.
