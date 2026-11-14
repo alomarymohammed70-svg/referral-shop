@@ -1,30 +1,32 @@
-# Stage 3 — Authentication, accounts and access control
+# Stage 4 — Products, prices, images and availability
 
 ## Completed
 
-- [x] Schema وmigration لجداول users وroles وpermissions وuser_roles وrole_permissions.
-- [x] OTP challenges مع hash HMAC، expiry خمس دقائق، خمس محاولات، منع إعادة الاستخدام، إبطال السابق، cooldown 60 ثانية، وحد 3 طلبات خلال 15 دقيقة.
-- [x] Development OTP provider محصور بالتطوير ومنع تشغيله في production.
-- [x] Registration باستخدام E.164 وpassword hash وOTP وreferral code اختياري، مع منع duplicate phone وself-referral ومنح user role فقط.
-- [x] Login باستخدام phone + password مع status checks ورسالة فشل عامة وlogin failure rate limit.
-- [x] Opaque HTTP-only session cookie مع hash في قاعدة البيانات وTTL وإبطال وانتهاء وlogout.
-- [x] SessionGuard وRolesGuard والأدوار الستة المعتمدة دون is_admin.
-- [x] Audit events الأساسية للمصادقة دون تسجيل الأسرار أو OTP/password plaintext.
-- [x] اختبارات OTP وpassword وregistration وlogin وsessions وRBAC وحدود DTO/mass assignment.
-- [x] Migration runner فعلي وجدول schema_migrations.
-- [x] تحقق runtime من DI و`/api/health` و`/docs`.
-- [x] `pnpm build` و`pnpm format:check` و`pnpm test` و`pnpm typecheck`.
-- [x] تقرير المرحلة الثالثة في `docs/stage-3-report.md`.
+- [x] إنشاء جدول `products` بالحقول المطلوبة، مع حالات availability `available/unavailable` وحالات المنتج `active/paused/archived`.
+- [x] منع العميل من تحديد `created_by` أو `updated_by` أو أي صلاحية إدارية؛ يحددها الخادم من session actor.
+- [x] إنشاء جدول `product_images` مع `storage_key` و`is_primary` و`sort_order` وforeign key للمنتج.
+- [x] إضافة وحذف الصور وتعيين الصورة الرئيسية وإعادة ترتيب الصور.
+- [x] ضمان عدم وجود أكثر من صورة رئيسية عبر partial unique index وtransactions.
+- [x] إضافة storage abstraction مستقل عن مزود تخزين محدد.
+- [x] إنشاء جدول `product_price_versions` مع amount numeric غير سالب، وcurrency `YER` فقط، و`valid_from/valid_to`.
+- [x] جعل تاريخ الأسعار immutable وإنشاء version جديدة عند تغيير السعر وإغلاق السابق داخل transaction واحدة.
+- [x] منع overlapping price versions عبر PostgreSQL Exclusion Constraint.
+- [x] إضافة public API لعرض المنتجات المتاحة وتفاصيل المنتج والسعر الحالي والصور وحالة التوفر.
+- [x] إضافة admin API لإدارة المنتجات والأسعار والصور.
+- [x] حماية admin API بالأدوار `product_manager` و`system_manager` و`system_owner` فقط.
+- [x] إضافة audit events للمنتجات والأسعار والصور والتوفر والحالات.
+- [x] إضافة اختبارات حقيقية للمنتجات والأسعار والصور وDTO security boundaries وRBAC.
+- [x] تشغيل `pnpm build` و`pnpm typecheck` و`pnpm format:check` و`pnpm test`.
+- [x] تنفيذ API smoke check؛ DI و`/api/health` و`/docs` نجحت، بينما بيانات products تحتاج PostgreSQL غير المتاح في Sandbox.
+- [x] كتابة `docs/stage-4-report.md`.
 
 ## Known limitations
 
-- [ ] لا يوجد SMS provider إنتاجي موصول بعد؛ Development OTP ممنوع في production.
-- [ ] PostgreSQL/Docker غير متاحين في Sandbox؛ لم يتم تطبيق migration أو اختبار التسجيل بقاعدة فعلية.
-- [ ] login limiter الحالي process-local ويحتاج Redis أو مخزنًا مشتركًا عند التوسع الأفقي.
-- [ ] endpoints الإدارة التشغيلية لتغيير status وتعيين/سحب roles وقراءة audit لم تُنفذ بعد.
+- [ ] PostgreSQL/Docker غير متاحين في Sandbox؛ لم يتم تطبيق migration أو اختبار transaction/Exclusion Constraint على قاعدة حقيقية.
+- [ ] لا يوجد object storage provider أو upload flow فعلي؛ يوجد abstraction ويتعامل API مع `storage_key`.
 
 ## Explicitly deferred
 
-لا تشمل المرحلة الثالثة المنتجات، الطلبات، العمولات، المحفظة، Ledger، السحب، المخزون، أو لوحة الإدارة التشغيلية الكاملة.
+لا تشمل المرحلة الرابعة Orders أو Checkout أو Commissions أو Wallet أو Ledger أو Withdrawals أو Payments أو stock quantities أو Warehouses أو inventory batches أو inventory movements أو FIFO أو purchase inventory أو reserved stock أو order lifecycle أو لوحة الإدارة الكاملة.
 
-يجب التوقف هنا وانتظار اعتماد المرحلة الثالثة قبل بدء المرحلة الرابعة.
+بعد اعتماد المرحلة الرابعة فقط يمكن التخطيط للمرحلة الخامسة. لا يبدأ أي عمل لاحق تلقائيًا.
