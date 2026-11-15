@@ -56,7 +56,14 @@ function setup(sponsorIds: Array<string | null>, inserted = true) {
     record: vi.fn(async () => undefined),
     recordWithClient: vi.fn(async (_client: unknown, event: unknown) => audit.record(event)),
   };
-  return { service: new CommissionService(database as any, audit as any), database, audit, query };
+  const ledger = { creditEligibleCommissionInTransaction: vi.fn(async () => undefined) };
+  return {
+    service: new CommissionService(database as any, audit as any, ledger as any),
+    database,
+    audit,
+    ledger,
+    query,
+  };
 }
 
 describe('commission distribution', () => {

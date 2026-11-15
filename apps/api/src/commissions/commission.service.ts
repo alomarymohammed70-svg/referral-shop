@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
 import { DatabaseService } from '../database/database.service.js';
+import { LedgerService } from '../ledger/ledger.service.js';
 import {
   calculateCommissionCents,
   centsToDecimal,
@@ -30,6 +31,7 @@ export class CommissionService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
+    private readonly ledger: LedgerService,
   ) {}
 
   /** Internal operation only: no public commission-creation endpoint exists. */
@@ -103,13 +105,24 @@ export class CommissionService {
   /** Intended for a future worker; it deliberately does not schedule itself. */
   async releaseEligibleCommissions(): Promise<CommissionRecord[]> {
     return this.database.transaction(async (client) => {
-      const result = await client.query<CommissionRow>(
-        `UPDATE commissions SET status = 'ELIGIBLE'
+      const due = await client.query<{ id: string }>(
+        `SELECT id FROM commissions
          WHERE status = 'HELD' AND eligible_at <= now()
-         RETURNING *`,
+         ORDER BY eligible_at, id FOR UPDATE SKIP LOCKED`,
       );
-      const released = result.rows.map(mapCommission);
-      for (const record of released) {
+      const released: CommissionRecord[] = [];
+      for (const row of due.rows) {
+        const updated = await client.query<CommissionRow>(
+          `UPDATE commissions SET status = 'ELIGIBLE'
+           WHERE id = $1 AND status = 'HELD'
+           RETURNING *`,
+          [row.id],
+        );
+        const commission = updated.rows[0];
+        if (!commission) continue;
+        await this.ledger.creditEligibleCommissionInTransaction(client, commission.id);
+        const record = mapCommission(commission);
+        released.push(record);
         await this.audit.recordWithClient(client, {
           action: 'commission.eligible',
           entityType: 'commission',
@@ -119,6 +132,34 @@ export class CommissionService {
       }
       return released;
     });
+  }
+
+  async listForUser(userId: string): Promise<CommissionReadModel[]> {
+    const result = await this.database.query<CommissionReadRow>(
+      `SELECT c.*, o.order_number, le.created_at AS ledger_created_at
+       FROM commissions c
+       JOIN orders o ON o.id = c.order_id
+       LEFT JOIN ledger_entries le
+         ON le.reference_type = 'COMMISSION' AND le.reference_id = c.id
+       WHERE c.beneficiary_user_id = $1
+       ORDER BY c.created_at DESC, c.id DESC`,
+      [userId],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      orderId: row.order_id,
+      orderNumber: row.order_number,
+      level: row.level,
+      rate: row.rate,
+      amount: row.commission_amount,
+      eligibleBaseAmount: row.eligible_base_amount,
+      currency: row.currency,
+      status: row.status,
+      createdAt: row.created_at,
+      completedAt: row.completed_at,
+      eligibleAt: row.eligible_at,
+      ledgerCreatedAt: row.ledger_created_at,
+    }));
   }
 
   private async loadSponsors(client: PoolClient, buyerId: string): Promise<Sponsor[]> {
@@ -163,9 +204,26 @@ type CommissionRow = {
   commission_amount: string;
   currency: 'YER';
   status: 'HELD' | 'ELIGIBLE' | 'REVERSED';
+  created_at: Date;
   completed_at: Date;
   eligible_at: Date;
 };
+export interface CommissionReadModel {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  level: CommissionLevel;
+  rate: string;
+  amount: string;
+  eligibleBaseAmount: string;
+  currency: 'YER';
+  status: 'HELD' | 'ELIGIBLE' | 'REVERSED';
+  createdAt: Date;
+  completedAt: Date;
+  eligibleAt: Date;
+  ledgerCreatedAt: Date | null;
+}
+type CommissionReadRow = CommissionRow & { order_number: string; ledger_created_at: Date | null };
 
 function mapCommission(row: CommissionRow): CommissionRecord {
   return {

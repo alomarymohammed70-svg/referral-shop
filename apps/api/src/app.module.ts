@@ -7,6 +7,7 @@ import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { ProductModule } from './products/product.module.js';
 import { OrderModule } from './orders/order.module.js';
+import { WalletModule } from './wallet/wallet.module.js';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { OrderModule } from './orders/order.module.js';
     CommissionModule,
     ProductModule,
     OrderModule,
+    WalletModule,
     HealthModule,
   ],
 })

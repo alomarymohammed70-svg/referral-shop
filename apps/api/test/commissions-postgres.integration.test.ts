@@ -5,6 +5,7 @@ import { AuditService } from '../src/audit/audit.service.js';
 import { AuthRepository } from '../src/auth/auth.repository.js';
 import { CommissionService } from '../src/commissions/commission.service.js';
 import { DatabaseService } from '../src/database/database.service.js';
+import { LedgerService } from '../src/ledger/ledger.service.js';
 import { OrderRepository } from '../src/orders/order.repository.js';
 import { OrderService } from '../src/orders/order.service.js';
 
@@ -77,7 +78,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
     const service = new OrderService(
       new OrderRepository(database),
       audit,
-      new CommissionService(database, audit),
+      new CommissionService(database, audit, new LedgerService(database, audit)),
     );
 
     await service.complete(successOrderId, sponsorId, { requestId: 'commission-success' });
@@ -105,7 +106,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
     const service = new OrderService(
       new OrderRepository(database),
       audit,
-      new CommissionService(database, audit),
+      new CommissionService(database, audit, new LedgerService(database, audit)),
     );
 
     await expect(service.complete(cycleOrderId, cycleSponsorId, {})).rejects.toThrow(
@@ -127,7 +128,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
     const service = new OrderService(
       new OrderRepository(database),
       audit,
-      new CommissionService(database, audit),
+      new CommissionService(database, audit, new LedgerService(database, audit)),
     );
 
     await expect(
@@ -139,7 +140,11 @@ suite('commission PostgreSQL transaction atomicity', () => {
   it('keeps commission creation idempotent on a repeated distribution attempt', async () => {
     const auth = new AuthRepository(database);
     const audit = new AuditService(auth);
-    const commissionService = new CommissionService(database, audit);
+    const commissionService = new CommissionService(
+      database,
+      audit,
+      new LedgerService(database, audit),
+    );
     const first = await commissionService.distributeForCompletedOrder(successOrderId);
     const second = await commissionService.distributeForCompletedOrder(successOrderId);
     expect(first).toEqual([]);
