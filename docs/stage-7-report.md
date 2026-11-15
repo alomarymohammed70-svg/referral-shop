@@ -90,4 +90,4 @@
 
 ## الاعتماد والنطاق
 
-Phase 7 جاهزة للمراجعة. تم تسجيل التغييرات في commit `d6f10fd` (`feat: implement wallet ledger foundation`). لم تبدأ Phase 8، ولن يتم تنفيذ Withdrawals أو Payouts أو أي مرحلة لاحقة قبل مراجعة المستخدم.
+Phase 7 جاهزة للمراجعة. تم تسجيل تغييرات التنفيذ في commit `6b6bc22` (`feat: implement wallet ledger foundation`). لم تبدأ Phase 8، ولن يتم تنفيذ Withdrawals أو Payouts أو أي مرحلة لاحقة قبل مراجعة المستخدم.
