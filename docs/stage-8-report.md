@@ -141,4 +141,4 @@ SKIPPED — PostgreSQL/DATABASE_URL unavailable
 
 ## 13. Commit
 
-تم تسجيل التنفيذ الأساسي في commit `1123b30`، وسيتم تسجيل هذا التصحيح المالي في commit مستقل، ثم سيتوقف العمل بانتظار مراجعة المستخدم.
+تم تسجيل التنفيذ الأساسي في commit `1123b30`، والتصحيح المالي في commit `6b41f36` (`fix: verify withdrawal accounting lifecycle`). سيتوقف العمل بانتظار مراجعة المستخدم.
