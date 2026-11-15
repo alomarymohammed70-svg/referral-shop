@@ -46,7 +46,7 @@ write withdrawal.created and withdrawal.reservation_created audit
 COMMIT
 ```
 
-الـ debit هنا هو reservation/pending debit. لذلك ينخفض الرصيد المتاح فورًا، ولا يمكن لطلب آخر استعمال الأموال نفسها. عند `REJECTED` أو `FAILED` ينشئ النظام `WITHDRAWAL CREDIT` تعويضية مرتبطة بنفس withdrawal، ويرفع projection atomically ويسجل `withdrawal.reservation_released`. لا يتم تعديل أو حذف الـ debit الأصلي.
+الـ debit هنا هو reservation/pending debit. لذلك ينخفض الرصيد المتاح فورًا، ولا يمكن لطلب آخر استعمال الأموال نفسها. عند `REJECTED` أو `FAILED` ينشئ النظام `WITHDRAWAL CREDIT` تعويضية مرتبطة بنفس withdrawal، ويرفع projection atomically ويسجل `withdrawal.reservation_released`. لا يتم تعديل أو حذف الـ debit الأصلي. حالة `FAILED` متاحة فقط من `APPROVED`، ومعناها أن التحويل لم يكتمل؛ أما `TRANSFERRED` فحالة نهائية لا يمكن تحويلها إلى `FAILED` ولا تحريرها بهذه الآلية.
 
 عند `TRANSFERRED` لا ينشئ النظام debit ثانيًا؛ يتم فقط تثبيت حالة التحويل ووقت التنفيذ والموظف ومرجع التحويل مع audit. وبذلك لا يحدث double debit.
 
@@ -102,7 +102,7 @@ system_owner
 
 أضيفت unit tests تغطي إنشاء reservation debit، minimum validation، mismatch/held funds، idempotent retry، payload mismatch، row locking، وdatabase balance guard.
 
-أضيف PostgreSQL integration test جاهز يغطي إنشاء debit، concurrent withdrawals، idempotency، payload mismatch، rejection release، ومنع الرفض المزدوج. كما تم تحديث أمر `test:postgres` ليشمل هذا الملف.
+أضيف PostgreSQL integration test جاهز يغطي إنشاء debit، concurrent withdrawals، idempotency، payload mismatch، rejection release، دورة الرصيد الكاملة بعد الرفض ثم التحويل، `APPROVED -> FAILED`، منع الرفض المزدوج، ومنع تحرير `TRANSFERRED`. كما تم تحديث أمر `test:postgres` ليشمل هذا الملف.
 
 ## 10. PostgreSQL status
 
@@ -128,10 +128,10 @@ SKIPPED — PostgreSQL/DATABASE_URL unavailable
 - `pnpm format:check`: نجح.
 - `pnpm typecheck`: نجح.
 - `pnpm test`: نجح؛ اختبارات workspace مرّت، وPostgreSQL suites skipped بوضوح.
-- API unit tests: `78 passed`, و`15 skipped` تشمل ملف integration الجديد بالإضافة إلى تكاملات المراحل السابقة.
+- API unit tests: `78 passed`، وPostgreSQL integration داخل API: `17 skipped` تشمل اختبارات Phase 8 الجديدة وتكاملات المراحل السابقة.
 - `pnpm build`: نجح لجميع workspace packages.
-- `pnpm --filter @referralshop/api test:postgres`: `15 skipped`، ولم تدّعَ PASS.
-- `git diff --check`: سيتم التحقق منه قبل الـ commit النهائي.
+- `pnpm --filter @referralshop/api test:postgres`: `17 skipped`، ولم تدّعَ PASS.
+- `git diff --check`: نجح.
 
 ## 12. Known limitations
 
@@ -141,4 +141,4 @@ SKIPPED — PostgreSQL/DATABASE_URL unavailable
 
 ## 13. Commit
 
-تم تسجيل التنفيذ في commit `1123b30` (`feat: implement withdrawal system`)، وسيتوقف العمل بانتظار مراجعة المستخدم.
+تم تسجيل التنفيذ الأساسي في commit `1123b30`، وسيتم تسجيل هذا التصحيح المالي في commit مستقل، ثم سيتوقف العمل بانتظار مراجعة المستخدم.

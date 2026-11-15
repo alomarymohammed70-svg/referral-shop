@@ -147,6 +147,86 @@ suite('withdrawals PostgreSQL integration', () => {
       service.reject(created.id, { reason: 'retry' }, 'finance-1', {}),
     ).rejects.toThrow();
   });
+
+  it('runs the complete balance cycle without a second debit', async () => {
+    const service = makeService();
+    const rejected = await service.create(
+      createDto('10000.00'),
+      authUser(),
+      'w-key-cycle-reject',
+      {},
+    );
+    withdrawalIds.push(rejected.id);
+    await service.reject(rejected.id, { reason: 'reject cycle' }, userId, {});
+
+    const afterReject = await pool!.query<{ balance: string }>(
+      `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
+      [userId],
+    );
+    expect(afterReject.rows[0]!.balance).toBe('20000.00');
+
+    const transferred = await service.create(
+      createDto('10000.00'),
+      authUser(),
+      'w-key-cycle-transfer',
+      {},
+    );
+    withdrawalIds.push(transferred.id);
+    await service.approve(transferred.id, userId, {});
+    const result = await service.confirmTransfer(
+      transferred.id,
+      { transferReference: 'TR-1' },
+      'transfer-key-cycle',
+      userId,
+      {},
+    );
+    expect(result.status).toBe('TRANSFERRED');
+
+    const entries = await pool!.query<{ direction: string; count: string }>(
+      `SELECT direction, COUNT(*)::text AS count FROM ledger_entries
+       WHERE withdrawal_id = $1 GROUP BY direction ORDER BY direction`,
+      [transferred.id],
+    );
+    expect(entries.rows).toEqual([{ direction: 'DEBIT', count: '1' }]);
+    await expect(
+      service.fail(transferred.id, { reason: 'cannot fail completed transfer' }, userId, {}),
+    ).rejects.toThrow();
+    const finalBalance = await pool!.query<{ balance: string }>(
+      `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
+      [userId],
+    );
+    expect(finalBalance.rows[0]!.balance).toBe('10000.00');
+  });
+
+  it('releases an APPROVED reservation on FAILED, but never after TRANSFERRED', async () => {
+    const service = makeService();
+    const failed = await service.create(createDto('10000.00'), authUser(), 'w-key-failed', {});
+    withdrawalIds.push(failed.id);
+    await service.approve(failed.id, userId, {});
+    const failedResult = await service.fail(
+      failed.id,
+      { reason: 'transfer rejected by provider' },
+      userId,
+      {},
+    );
+    expect(failedResult.status).toBe('FAILED');
+
+    const failedCredits = await pool!.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ledger_entries
+       WHERE withdrawal_id = $1 AND direction = 'CREDIT'`,
+      [failed.id],
+    );
+    expect(failedCredits.rows[0]!.count).toBe('1');
+    await expect(
+      service.confirmTransfer(
+        failed.id,
+        { transferReference: 'too-late' },
+        'transfer-key-failed',
+        userId,
+        {},
+      ),
+    ).rejects.toThrow();
+  });
 });
 
 function makeService(): WithdrawalService {

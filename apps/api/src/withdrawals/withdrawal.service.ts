@@ -280,6 +280,8 @@ export class WithdrawalService {
     actorUserId: string,
     context: RequestContext,
   ): Promise<WithdrawalRecord> {
+    // FAILED means the transfer did not complete; only then is the reservation released.
+    // A completed transfer must remain TRANSFERRED and requires a future reversal workflow.
     return this.releaseReservation(
       withdrawalId,
       'APPROVED',
@@ -314,6 +316,7 @@ export class WithdrawalService {
       }
       if (row.status !== 'APPROVED')
         throw new ConflictException(`Cannot confirm transfer from ${row.status}`);
+      // Confirmation finalizes the existing reservation; it deliberately creates no new debit.
       const updated = await client.query<WithdrawalRow>(
         `UPDATE withdrawals
          SET status = 'TRANSFERRED', transferred_at = now(), transferred_by = $2,
@@ -350,6 +353,8 @@ export class WithdrawalService {
         );
       }
       await this.assertReservation(client, row.id);
+      // Rejection/failed transfer releases the reservation with a compensating CREDIT.
+      // The original DEBIT remains immutable and is never updated or deleted.
       const ledger = await client.query<LedgerRow>(
         `INSERT INTO ledger_entries
            (user_id, entry_type, direction, amount, currency, reference_type,
