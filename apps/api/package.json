@@ -9,7 +9,7 @@
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:postgres": "RUN_POSTGRES_INTEGRATION=true vitest run test/orders-postgres.integration.test.ts test/commissions-postgres.integration.test.ts test/wallet-ledger-postgres.integration.test.ts",
+    "test:postgres": "RUN_POSTGRES_INTEGRATION=true vitest run test/orders-postgres.integration.test.ts test/commissions-postgres.integration.test.ts test/wallet-ledger-postgres.integration.test.ts test/withdrawals-postgres.integration.test.ts",
     "test:watch": "vitest",
     "lint": "tsc -p tsconfig.json --noEmit",
     "db:check": "tsx src/database/check-connection.ts",

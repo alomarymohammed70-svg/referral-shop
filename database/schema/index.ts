@@ -4,3 +4,4 @@ export * from './orders.js';
 export * from './commissions.js';
 export * from './wallet.js';
 export * from './ledger.js';
+export * from './withdrawals.js';
