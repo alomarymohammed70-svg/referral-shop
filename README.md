@@ -1,6 +1,6 @@
 # Referral Shop
 
-مستودع Monorepo لتطبيق متجر إلكتروني مع إحالات وعمولات ومحفظة داخلية. هذا المستودع في **المرحلة الخامسة: الطلبات ودورة الحياة**. تفاصيل التنفيذ في [`docs/stage-5-report.md`](docs/stage-5-report.md).
+مستودع Monorepo لتطبيق متجر إلكتروني مع إحالات وعمولات ومحفظة داخلية. هذا المستودع في **المرحلة السادسة: Commission Engine & Referral Tree**. سجلات العمولات الحالية entitlement records مؤجلة فقط، وليست Wallet أو Ledger أو Payouts. تفاصيل التنفيذ في [`docs/stage-6-report.md`](docs/stage-6-report.md).
 
 ## Stack
 
@@ -35,4 +35,4 @@ config/env/  قوالب البيئات
 
 ## قواعد مهمة
 
-لا تضع كلمات مرور أو مفاتيح API أو بيانات إنتاج في Git. لا تبدأ وحدات العمولات أو المحفظة أو السحب أو Ledger أو المدفوعات قبل مراجعة المرحلة الخامسة واعتمادها. Development OTP مخصص للتطوير فقط وممنوع في production.
+لا تضع كلمات مرور أو مفاتيح API أو بيانات إنتاج في Git. العمولات في هذه المرحلة server-calculated ومربوطة بطلبات `COMPLETED` فقط، مع hold لمدة 7 أيام، ولا يوجد public creation endpoint. Wallet وLedger والسحب وPayouts والمدفوعات خارج النطاق. Development OTP مخصص للتطوير فقط وممنوع في production.

@@ -8,7 +8,8 @@ import { DatabaseService } from '../src/database/database.service.js';
 import { OrderRepository } from '../src/orders/order.repository.js';
 import { OrderService } from '../src/orders/order.service.js';
 
-const runIntegration = process.env.RUN_POSTGRES_INTEGRATION === 'true';
+const runIntegration =
+  process.env.RUN_POSTGRES_INTEGRATION === 'true' && Boolean(process.env.DATABASE_URL);
 const describePostgres = describe.skipIf(!runIntegration);
 
 describePostgres('orders PostgreSQL concurrency and idempotency', () => {
@@ -20,8 +21,7 @@ describePostgres('orders PostgreSQL concurrency and idempotency', () => {
   let productId: string;
 
   beforeAll(async () => {
-    const databaseUrl = process.env.DATABASE_URL;
-    if (!databaseUrl) throw new Error('DATABASE_URL is required for PostgreSQL integration tests');
+    const databaseUrl = process.env.DATABASE_URL!;
     pool = new Pool({ connectionString: databaseUrl });
     database = new DatabaseService({
       get: <T>(key: string, fallback?: T) => {

@@ -3,10 +3,12 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
+import { CommissionService } from '../commissions/commission.service.js';
 import { CancelOrderDto, CreateOrderDto, RejectOrderDto } from './order.dto.js';
 import { OrderRepository } from './order.repository.js';
 import { allowedTransitions, type OrderRecord, type OrderStatus } from './order.types.js';
@@ -16,6 +18,7 @@ export class OrderService {
   constructor(
     private readonly repository: OrderRepository,
     private readonly audit: AuditService,
+    @Optional() private readonly commissions?: CommissionService,
   ) {}
 
   async create(
@@ -124,6 +127,9 @@ export class OrderService {
       metadata: { from: current.status, to: nextStatus, reason: reason?.trim() },
       ...context,
     });
+    if (nextStatus === 'COMPLETED' && this.commissions) {
+      await this.commissions.distributeForCompletedOrder(orderId);
+    }
     return updated;
   }
 }
