@@ -112,24 +112,28 @@ export class OrderService {
     if ((nextStatus === 'REJECTED' || nextStatus === 'CANCELLED') && !reason?.trim()) {
       throw new BadRequestException('A reason is required');
     }
-    const updated = await this.repository.transition(
+    const updated = await this.repository.transitionWithCallback(
       orderId,
       actorUserId,
       nextStatus,
       reason?.trim(),
+      current.status,
+      async (client) => {
+        await this.audit.recordWithClient(client, {
+          actorUserId,
+          action: auditAction,
+          entityType: 'order',
+          entityId: orderId,
+          metadata: { from: current.status, to: nextStatus, reason: reason?.trim() },
+          ...context,
+        });
+        if (nextStatus === 'COMPLETED') {
+          if (!this.commissions) throw new Error('Commission service is not configured');
+          await this.commissions.distributeForCompletedOrderInTransaction(client, orderId);
+        }
+      },
     );
     if (!updated) throw new ConflictException('Order changed before transition could be applied');
-    await this.audit.record({
-      actorUserId,
-      action: auditAction,
-      entityType: 'order',
-      entityId: orderId,
-      metadata: { from: current.status, to: nextStatus, reason: reason?.trim() },
-      ...context,
-    });
-    if (nextStatus === 'COMPLETED' && this.commissions) {
-      await this.commissions.distributeForCompletedOrder(orderId);
-    }
     return updated;
   }
 }

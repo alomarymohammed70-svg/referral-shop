@@ -52,7 +52,10 @@ function setup(sponsorIds: Array<string | null>, inserted = true) {
   const database = {
     transaction: vi.fn(async (callback: (client: any) => Promise<unknown>) => callback({ query })),
   };
-  const audit = { record: vi.fn(async () => undefined) };
+  const audit = {
+    record: vi.fn(async () => undefined),
+    recordWithClient: vi.fn(async (_client: unknown, event: unknown) => audit.record(event)),
+  };
   return { service: new CommissionService(database as any, audit as any), database, audit, query };
 }
 

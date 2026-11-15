@@ -34,85 +34,91 @@ export class CommissionService {
 
   /** Internal operation only: no public commission-creation endpoint exists. */
   async distributeForCompletedOrder(orderId: string): Promise<CommissionRecord[]> {
-    const created = await this.database.transaction(async (client) => {
-      const orderResult = await client.query<OrderRow>(
-        `SELECT id, user_id, status, subtotal, discount_amount, currency, completed_at
-         FROM orders WHERE id = $1 FOR UPDATE`,
-        [orderId],
+    return this.database.transaction((client) =>
+      this.distributeForCompletedOrderInTransaction(client, orderId),
+    );
+  }
+
+  /** Called by the order transition transaction; it does not begin or commit a transaction. */
+  async distributeForCompletedOrderInTransaction(
+    client: PoolClient,
+    orderId: string,
+  ): Promise<CommissionRecord[]> {
+    const orderResult = await client.query<OrderRow>(
+      `SELECT id, user_id, status, subtotal, discount_amount, currency, completed_at
+       FROM orders WHERE id = $1 FOR UPDATE`,
+      [orderId],
+    );
+    const order = orderResult.rows[0];
+    if (!order) throw new BadRequestException('Order not found');
+    if (order.status !== 'COMPLETED' || !order.completed_at) {
+      throw new BadRequestException('Only completed orders can generate commissions');
+    }
+    if (order.currency !== 'YER') throw new BadRequestException('Unsupported commission currency');
+
+    const baseCents = decimalToCents(order.subtotal) - decimalToCents(order.discount_amount);
+    if (baseCents < 0n) throw new BadRequestException('Commission base cannot be negative');
+    const sponsors = await this.loadSponsors(client, order.user_id);
+    const records: CommissionRecord[] = [];
+    for (const sponsor of sponsors) {
+      const level = sponsor.level as CommissionLevel;
+      const inserted = await client.query<CommissionRow>(
+        `INSERT INTO commissions
+           (order_id, beneficiary_user_id, source_user_id, level, rate,
+            eligible_base_amount, commission_amount, currency, status, completed_at, eligible_at)
+         VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, 'YER', 'HELD', $8, $8 + interval '7 days')
+         ON CONFLICT (order_id, beneficiary_user_id, level) DO NOTHING
+         RETURNING *`,
+        [
+          order.id,
+          sponsor.userId,
+          order.user_id,
+          level,
+          commissionRate(level),
+          centsToDecimal(baseCents),
+          centsToDecimal(calculateCommissionCents(baseCents, level)),
+          order.completed_at,
+        ],
       );
-      const order = orderResult.rows[0];
-      if (!order) throw new BadRequestException('Order not found');
-      if (order.status !== 'COMPLETED' || !order.completed_at) {
-        throw new BadRequestException('Only completed orders can generate commissions');
-      }
-      if (order.currency !== 'YER')
-        throw new BadRequestException('Unsupported commission currency');
+      if (inserted.rows[0]) records.push(mapCommission(inserted.rows[0]));
+    }
 
-      const baseCents = decimalToCents(order.subtotal) - decimalToCents(order.discount_amount);
-      if (baseCents < 0n) throw new BadRequestException('Commission base cannot be negative');
-      const sponsors = await this.loadSponsors(client, order.user_id);
-      const records: CommissionRecord[] = [];
-      for (const sponsor of sponsors) {
-        const level = sponsor.level as CommissionLevel;
-        const inserted = await client.query<CommissionRow>(
-          `INSERT INTO commissions
-             (order_id, beneficiary_user_id, source_user_id, level, rate,
-              eligible_base_amount, commission_amount, currency, status, completed_at, eligible_at)
-           VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, 'YER', 'HELD', $8, $8 + interval '7 days')
-           ON CONFLICT (order_id, beneficiary_user_id, level) DO NOTHING
-           RETURNING *`,
-          [
-            order.id,
-            sponsor.userId,
-            order.user_id,
-            level,
-            commissionRate(level),
-            centsToDecimal(baseCents),
-            centsToDecimal(calculateCommissionCents(baseCents, level)),
-            order.completed_at,
-          ],
-        );
-        if (inserted.rows[0]) records.push(mapCommission(inserted.rows[0]));
-      }
-      return records;
-    });
-
-    for (const record of created) {
-      await this.audit.record({
+    for (const record of records) {
+      await this.audit.recordWithClient(client, {
         action: 'commission.created',
         entityType: 'commission',
         entityId: record.id,
         metadata: { orderId: record.orderId, level: record.level, amount: record.commissionAmount },
       });
-      await this.audit.record({
+      await this.audit.recordWithClient(client, {
         action: 'commission.held',
         entityType: 'commission',
         entityId: record.id,
         metadata: { eligibleAt: record.eligibleAt.toISOString() },
       });
     }
-    return created;
+    return records;
   }
 
   /** Intended for a future worker; it deliberately does not schedule itself. */
   async releaseEligibleCommissions(): Promise<CommissionRecord[]> {
-    const released = await this.database.transaction(async (client) => {
+    return this.database.transaction(async (client) => {
       const result = await client.query<CommissionRow>(
         `UPDATE commissions SET status = 'ELIGIBLE'
          WHERE status = 'HELD' AND eligible_at <= now()
          RETURNING *`,
       );
-      return result.rows.map(mapCommission);
+      const released = result.rows.map(mapCommission);
+      for (const record of released) {
+        await this.audit.recordWithClient(client, {
+          action: 'commission.eligible',
+          entityType: 'commission',
+          entityId: record.id,
+          metadata: { eligibleAt: record.eligibleAt.toISOString() },
+        });
+      }
+      return released;
     });
-    for (const record of released) {
-      await this.audit.record({
-        action: 'commission.eligible',
-        entityType: 'commission',
-        entityId: record.id,
-        metadata: { eligibleAt: record.eligibleAt.toISOString() },
-      });
-    }
-    return released;
   }
 
   private async loadSponsors(client: PoolClient, buyerId: string): Promise<Sponsor[]> {

@@ -57,8 +57,33 @@ function setup(current: OrderRecord = order()) {
     })),
     listForAdmin: vi.fn(async () => [current]),
   };
-  const audit = { record: vi.fn(async () => undefined) };
-  return { service: new OrderService(repository, audit as any), repository, audit };
+  repository.transitionWithCallback = vi.fn(
+    async (
+      id: string,
+      actor: string,
+      status: OrderStatus,
+      reason: string | undefined,
+      _expectedStatus: OrderStatus | undefined,
+      callback: (client: unknown, updated: OrderRecord) => Promise<void>,
+    ) => {
+      const updated = await repository.transition(id, actor, status, reason);
+      if (updated) await callback({}, updated);
+      return updated;
+    },
+  );
+  const audit = {
+    record: vi.fn(async () => undefined),
+    recordWithClient: vi.fn(async (_client: unknown, event: unknown) => audit.record(event)),
+  };
+  const commissions = {
+    distributeForCompletedOrderInTransaction: vi.fn(async () => []),
+  };
+  return {
+    service: new OrderService(repository, audit as any, commissions as any),
+    repository,
+    audit,
+    commissions,
+  };
 }
 
 const user = {

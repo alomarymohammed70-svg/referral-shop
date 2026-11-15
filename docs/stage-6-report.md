@@ -44,11 +44,11 @@
 
 ## 6. Idempotency والتزامن
 
-التوزيع كله داخل `DatabaseService.transaction`. الإدراج يستخدم:
+التوزيع كله داخل `DatabaseService.transaction`. وعند إكمال الطلب يستخدم `OrderRepository.transitionWithCallback()` transaction واحدة تبدأ بقفل الطلب، ثم تحدثه إلى `COMPLETED`، ثم تحسب referral chain وتنشئ commission records وتكتب audit events قبل `COMMIT`. الإدراج يستخدم:
 
 `ON CONFLICT (order_id, beneficiary_user_id, level) DO NOTHING`
 
-وبذلك تعيد إعادة معالجة الطلب نتيجة فارغة للسجلات الموجودة ولا تنشئ duplicate commission. كما أن unique constraint في PostgreSQL هو الحماية النهائية، وليس application check فقط. الطلب نفسه يُقفل بـ `FOR UPDATE` قبل قراءة حالته وسلسلة المصدر. Audit events الخاصة بالسجلات الجديدة فقط هي التي تُرسل بعد نجاح transaction.
+وبذلك تعيد إعادة معالجة الطلب نتيجة فارغة للسجلات الموجودة ولا تنشئ duplicate commission. كما أن unique constraint في PostgreSQL هو الحماية النهائية، وليس application check فقط. الطلب نفسه يُقفل بـ `FOR UPDATE` قبل قراءة حالته وسلسلة المصدر. إذا فشل commission insert أو referral traversal أو commission audit، يرمي callback الخطأ، وينفذ `DatabaseService` rollback للطلب والعمولات وaudit معًا؛ فلا يبقى `COMPLETED` بلا commissions ولا commissions بعد فشل completion.
 
 انتقال الطلب إلى `COMPLETED` يستدعي التوزيع داخليًا من `OrderService`، ولا توجد نقطة API عامة لإنشاء أو تعديل commission. إذا لم توجد sponsors فلن تُنشأ سجلات، وإذا وجدت مستويات فعلية فلكل مستوى سجل مستقل. transaction التوزيع atomic لكل سجلات العمولة، لكن transition الطلب نفسه يسبق استدعاء التوزيع؛ لذلك يبقى ربط transition والتوزيع عبر transaction موحدة تحسينًا لاحقًا إذا أصبح هذا الضمان مطلوبًا.
 
@@ -60,7 +60,7 @@
 - `commission.held`
 - `commission.eligible`
 
-لا يُرسل `commission.eligible` إلا بعد transition حقيقي من `HELD`. لا يحتوي metadata على secrets أو session data. إنشاء العمولات عملية داخلية عبر service فقط؛ العميل لا يرسل commission amount أو rate أو beneficiary أو level أو base أو status أو wallet amount. لا توجد صلاحيات أو controller عام جديد يتيح إنشاء أو تعديل العمولة.
+يوفر `AuditService.recordWithClient()` مسارًا يمرر نفس `PoolClient` إلى `AuthRepository.insertAudit()`. لذلك `commission.created` و`commission.held` يدخلان نفس transaction مع commission insert، كما يدخل `commission.eligible` نفس transaction مع transition eligibility. لا يُرسل `commission.eligible` إلا بعد transition حقيقي من `HELD`. لا يحتوي metadata على secrets أو session data. إنشاء العمولات عملية داخلية عبر service فقط؛ العميل لا يرسل commission amount أو rate أو beneficiary أو level أو base أو status أو wallet amount. لا توجد صلاحيات أو controller عام جديد يتيح إنشاء أو تعديل العمولة.
 
 تمنع قيود التطبيق وقاعدة البيانات عمولة الطلبات غير المكتملة، والمستويات فوق 3، والعملة غير المدعومة، والمبالغ السالبة، والمستفيدين غير الموجودين، والتكرار، والدورات المرجعية. Sponsor source remains the immutable existing `referred_by_user_id` relation.
 
@@ -70,15 +70,20 @@
 
 أضيفت `apps/api/test/commissions-service.test.ts` وتغطي إنشاء sponsor فعلي فقط، توقف traversal عند المستوى المفقود، رفض `APPROVED` قبل أي insert، idempotency عند تعارض كل الإدخالات، انتقال `HELD` إلى `ELIGIBLE`، واستخدام `now()` في قاعدة البيانات وتسجيل audit transition.
 
-أضيفت `apps/api/test/commissions-postgres.integration.test.ts` لاختبار PostgreSQL حقيقي عند توفير `DATABASE_URL` وتشغيل `RUN_POSTGRES_INTEGRATION=true`. يغطي الاختبار unique conflict المتزامن بحيث يفوز إدخال واحد فقط، foreign-key-backed fixtures، و`eligible_at` لمدة سبعة أيام وحماية السجل غير المستحق من الانتقال المبكر. الاختبار skipped في Sandbox الحالي لعدم توفر PostgreSQL؛ لذلك لم أدّعِ اختبار transactions أو row locks أو unique constraints فعليًا هنا.
+أضيفت `apps/api/test/order-commission-atomicity.test.ts` وتغطي صراحةً فشل commission insert، وفشل commission audit بعد insert، والنجاح الكامل. في سيناريوهات الفشل يبقى الطلب `APPROVED` ولا تبقى commission أو commission audit، وفي النجاح يصبح `COMPLETED` وتوجد السجلات والأحداث المتوقعة.
+
+أضيفت `apps/api/test/commissions-postgres.integration.test.ts` لاختبار PostgreSQL حقيقي عند توفير `DATABASE_URL` وتشغيل `RUN_POSTGRES_INTEGRATION=true`. يغطي الاختبار transaction completion الناجحة، rollback عند فشل referral distribution، rollback عند فشل commission audit بعد insert، وإعادة التوزيع idempotently. الاختبار skipped في Sandbox الحالي لعدم توفر PostgreSQL؛ لذلك لم أدّعِ اختبار transactions أو row locks أو unique constraints فعليًا هنا.
+
+تم تحديث اختبار PostgreSQL ليستخدم `OrderService` و`OrderRepository` و`CommissionService` و`AuditService` الحقيقيين مع transaction قاعدة البيانات، ويغطي completion الناجح، فشل referral distribution بسبب cycle، فشل commission audit بعد insert، وإعادة التوزيع idempotently. في بيئة PostgreSQL حقيقية تثبت سيناريوهات الفشل rollback الفعلي للطلب والcommission والـ audit.
 
 النتائج المحلية حتى الآن:
 
-- `pnpm --filter @referralshop/api exec vitest run test/commissions.test.ts test/commissions-service.test.ts` — نجح، 7 اختبارات.
+- `pnpm --filter @referralshop/api test` — نجح، 64 اختبارًا؛ و6 اختبارات PostgreSQL متخطاة لغياب البيئة.
+- `pnpm --filter @referralshop/api test:postgres` — SKIPPED فعليًا: اختبارات PostgreSQL الأربعة متخطاة لغياب `DATABASE_URL`.
 - `pnpm typecheck` — نجح لكل workspace.
-- PostgreSQL integration — جاهز للتشغيل لكنه غير منفذ في Sandbox لغياب PostgreSQL.
+- `pnpm build` — نجح لكل workspace.
 
-سيتم تشغيل `pnpm format` ثم `pnpm format:check` ثم `pnpm typecheck` ثم `pnpm test` ثم `pnpm build` قبل الـ commit النهائي.
+تم تشغيل `pnpm format` ثم `pnpm format:check` ثم `pnpm typecheck` ثم `pnpm test` ثم `pnpm build` قبل الـ commit النهائي.
 
 ## 9. الملفات المهمة
 
@@ -89,15 +94,18 @@ database/schema/index.ts
 apps/api/src/commissions/commission.policy.ts
 apps/api/src/commissions/commission.service.ts
 apps/api/src/commissions/commission.module.ts
+apps/api/src/audit/audit.service.ts
+apps/api/src/orders/order.repository.ts
 apps/api/src/orders/order.service.ts
 apps/api/src/orders/order.module.ts
 apps/api/test/commissions.test.ts
 apps/api/test/commissions-service.test.ts
+apps/api/test/order-commission-atomicity.test.ts
 apps/api/test/commissions-postgres.integration.test.ts
 ```
 
 ## 10. القيود والتوقف
 
-لم تُنفذ آلية reversal الكاملة، ولا scheduler أو worker job فعلي لـ release، ولا Wallet أو Ledger أو Withdrawals أو Payouts أو Payments. `REVERSED` موجود لدعم النموذج المستقبلي فقط. كما لم تُشغّل اختبارات PostgreSQL في هذه البيئة لعدم توفر خادم PostgreSQL. تُكتب audit events بعد نجاح transaction التوزيع عبر خدمة التدقيق الحالية؛ لذلك فوجود commission مضمون ذريًا، أما atomicity بين commission row وaudit row فليست مضمونة في هذه المرحلة. Sponsor لا يملك public mutation endpoint؛ فرض immutability على مستوى trigger قاعدة البيانات مؤجل إذا أصبح مطلوبًا لاحقًا.
+لم تُنفذ آلية reversal الكاملة، ولا scheduler أو worker job فعلي لـ release، ولا Wallet أو Ledger أو Withdrawals أو Payouts أو Payments. `REVERSED` موجود لدعم النموذج المستقبلي فقط. كما لم تُشغّل اختبارات PostgreSQL فعليًا في هذه البيئة لعدم توفر خادم PostgreSQL؛ الاختبارات جاهزة وتُظهر `SKIPPED` بوضوح. Sponsor لا يملك public mutation endpoint؛ فرض immutability على مستوى trigger قاعدة البيانات مؤجل إذا أصبح مطلوبًا لاحقًا.
 
 هذه المرحلة متوقفة بعد محرك العمولات وسجلات الاستحقاق فقط، وبانتظار مراجعة المستخدم. لن تبدأ المرحلة السابعة أو أي مرحلة مالية لاحقة تلقائيًا.

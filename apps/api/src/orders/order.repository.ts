@@ -164,12 +164,31 @@ export class OrderRepository {
     nextStatus: OrderStatus,
     reason?: string,
   ): Promise<OrderRecord | undefined> {
+    return this.transitionWithCallback(
+      orderId,
+      actorUserId,
+      nextStatus,
+      reason,
+      undefined,
+      async () => undefined,
+    );
+  }
+
+  async transitionWithCallback(
+    orderId: string,
+    actorUserId: string,
+    nextStatus: OrderStatus,
+    reason: string | undefined,
+    expectedStatus: OrderStatus | undefined,
+    callback: (client: PoolClient, updated: OrderRow) => Promise<void>,
+  ): Promise<OrderRecord | undefined> {
     const result = await this.database.transaction(async (client) => {
       const existing = await client.query<OrderRow>(
         'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
         [orderId],
       );
       if (!existing.rows[0]) return undefined;
+      if (expectedStatus && existing.rows[0].status !== expectedStatus) return undefined;
       const timestamps: Record<OrderStatus, string> = {
         PENDING: '',
         APPROVED: 'approved_at = now(),',
@@ -183,7 +202,9 @@ export class OrderRepository {
          WHERE id = $4 RETURNING *`,
         values,
       );
-      return updated.rows[0];
+      const updatedRow = updated.rows[0];
+      if (updatedRow) await callback(client, updatedRow);
+      return updatedRow;
     });
     return result ? this.loadOrder(result) : undefined;
   }
