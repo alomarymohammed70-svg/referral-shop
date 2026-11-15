@@ -141,4 +141,4 @@ SKIPPED — PostgreSQL/DATABASE_URL unavailable
 
 ## 13. Commit
 
-سيتم تسجيل التنفيذ في commit مستقل بعد المراجعة النهائية للفحوص، ثم سيتوقف العمل بانتظار مراجعة المستخدم.
+تم تسجيل التنفيذ في commit `1123b30` (`feat: implement withdrawal system`)، وسيتوقف العمل بانتظار مراجعة المستخدم.
