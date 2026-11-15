@@ -17,14 +17,18 @@
 
 ## Ledger وCommission → Ledger
 
-أضيفت `LedgerService` و`LedgerModule`. عند تحرير العمولة:
+أضيفت `LedgerService` و`LedgerModule`. بعد مراجعة قبول Phase 7، أصبح `LedgerService.releaseHeldCommissionInTransaction()` هو المسار authoritative الوحيد الذي يغيّر commission من `HELD` إلى `ELIGIBLE`. لا توجد عملية `UPDATE commissions ... status = 'ELIGIBLE'` أخرى في services أو repositories.
 
-1. تقفل العملية commission المستحقة باستخدام `FOR UPDATE SKIP LOCKED`.
-2. تنتقل `HELD → ELIGIBLE`.
+عند تحرير العمولة:
+
+1. تقفل عملية اختيار commission المستحقة باستخدام `FOR UPDATE SKIP LOCKED`.
+2. يستعمل المسار authoritative `UPDATE ... WHERE status = 'HELD' AND eligible_at <= now()`؛ وUPDATE نفسه يأخذ قفل الصف ويتحقق من الاستحقاق.
 3. ينفذ `LedgerService` إدخال credit بـ `INSERT ... ON CONFLICT DO NOTHING`.
 4. يحدث wallet projection ذريًا في نفس `PoolClient`.
 5. يسجل `ledger.created` عبر نفس الاتصال.
 6. يسجل `commission.eligible` داخل نفس transaction.
+
+لا يوجد endpoint لتغيير commission status، و`LedgerService` لا يضيف credit إلا بعد التحقق من commission صحيحة بحالة `ELIGIBLE` وعملة `YER`. المسار القديم في `CommissionService` لم يعد ينفذ status update مباشرة؛ بل يستدعي المسار authoritative فقط.
 
 إذا فشل ledger أو wallet أو audit، تفشل transaction كاملة وتعود commission إلى حالتها السابقة ولا يبقى ledger credit أو projection جزئي. لا تدخل commissions بحالة `HELD` إلى الرصيد المتاح.
 
@@ -56,7 +60,7 @@
 
 أضيفت:
 
-- `apps/api/test/ledger.test.ts`: eligible credit، منع HELD، ومنع duplicate projection/audit عند conflict.
+- `apps/api/test/ledger.test.ts`: المسار authoritative، منع commission غير المستحقة، منع HELD، duplicate processing، rollback propagation عند فشل Ledger أو audit.
 - `apps/api/test/wallet.test.ts`: exact decimal reconciliation، mismatch دون تصحيح صامت، وقراءة transactions بنطاق user محدد من الخدمة.
 - `apps/api/test/wallet-ledger-postgres.integration.test.ts`: اختبار حقيقي جاهز لـ PostgreSQL يختبر eligible credit، HELD no-credit، concurrent eligibility، rollback عند فشل audit، وimmutable trigger.
 - تم تحديث `apps/api/test/commissions-service.test.ts` و`commissions-postgres.integration.test.ts` لحقن `LedgerService`.
@@ -68,7 +72,7 @@
 - `pnpm format:check`: نجح.
 - `pnpm typecheck`: نجح.
 - `pnpm test`: نجح؛ جميع اختبارات workspace مرّت.
-- API: `70 passed`, و`11 skipped`.
+- API: بعد هذا التصحيح `73 passed`, و`11 skipped`.
 - PostgreSQL integration: `SKIPPED — PostgreSQL/DATABASE_URL unavailable`؛ لذلك لم أدّعِ اختبار row locking/concurrency أو trigger فعليًا في هذه البيئة.
 - `pnpm build`: نجح لجميع workspace packages.
 - `git diff --check`: لا توجد أخطاء whitespace.

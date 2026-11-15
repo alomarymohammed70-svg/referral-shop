@@ -112,16 +112,12 @@ export class CommissionService {
       );
       const released: CommissionRecord[] = [];
       for (const row of due.rows) {
-        const updated = await client.query<CommissionRow>(
-          `UPDATE commissions SET status = 'ELIGIBLE'
-           WHERE id = $1 AND status = 'HELD'
-           RETURNING *`,
-          [row.id],
+        const releasedCommission = await this.ledger.releaseHeldCommissionInTransaction(
+          client,
+          row.id,
         );
-        const commission = updated.rows[0];
-        if (!commission) continue;
-        await this.ledger.creditEligibleCommissionInTransaction(client, commission.id);
-        const record = mapCommission(commission);
+        if (!releasedCommission) continue;
+        const record: CommissionRecord = releasedCommission;
         released.push(record);
         await this.audit.recordWithClient(client, {
           action: 'commission.eligible',

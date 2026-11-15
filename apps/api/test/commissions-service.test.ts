@@ -56,7 +56,9 @@ function setup(sponsorIds: Array<string | null>, inserted = true) {
     record: vi.fn(async () => undefined),
     recordWithClient: vi.fn(async (_client: unknown, event: unknown) => audit.record(event)),
   };
-  const ledger = { creditEligibleCommissionInTransaction: vi.fn(async () => undefined) };
+  const ledger = {
+    releaseHeldCommissionInTransaction: vi.fn(async () => undefined),
+  };
   return {
     service: new CommissionService(database as any, audit as any, ledger as any),
     database,
@@ -108,11 +110,26 @@ describe('commission distribution', () => {
 
   it('releases only due HELD records and audits real transitions', async () => {
     const due = row('commission-due', 1);
-    const { service, audit, database } = setup([]);
+    const { service, audit, database, ledger } = setup([]);
     const releaseQuery = vi.fn(async () => ({ rows: [due] }));
     database.transaction.mockImplementationOnce(
       async (callback: (client: any) => Promise<unknown>) => callback({ query: releaseQuery }),
     );
+    ledger.releaseHeldCommissionInTransaction.mockResolvedValue({
+      id: due.id,
+      orderId: due.order_id,
+      beneficiaryUserId: due.beneficiary_user_id,
+      sourceUserId: due.source_user_id,
+      level: due.level,
+      rate: due.rate,
+      eligibleBaseAmount: due.eligible_base_amount,
+      commissionAmount: due.commission_amount,
+      currency: due.currency,
+      status: 'ELIGIBLE',
+      completedAt: due.completed_at,
+      eligibleAt: due.eligible_at,
+      ledgerEntry: undefined,
+    });
 
     const released = await service.releaseEligibleCommissions();
     expect(released).toHaveLength(1);
@@ -120,6 +137,10 @@ describe('commission distribution', () => {
     expect(releaseQuery.mock.calls[0]?.[0]).not.toContain('$1');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'commission.eligible', entityId: 'commission-due' }),
+    );
+    expect(ledger.releaseHeldCommissionInTransaction).toHaveBeenCalledWith(
+      expect.anything(),
+      'commission-due',
     );
   });
 });

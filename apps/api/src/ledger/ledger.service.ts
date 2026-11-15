@@ -17,6 +17,22 @@ export interface LedgerEntryRecord {
   createdAt: Date;
 }
 
+export interface ReleasedCommission {
+  id: string;
+  orderId: string;
+  beneficiaryUserId: string;
+  sourceUserId: string;
+  level: 1 | 2 | 3;
+  rate: string;
+  eligibleBaseAmount: string;
+  commissionAmount: string;
+  currency: 'YER';
+  status: 'ELIGIBLE';
+  completedAt: Date;
+  eligibleAt: Date;
+  ledgerEntry: LedgerEntryRecord | undefined;
+}
+
 @Injectable()
 export class LedgerService {
   constructor(
@@ -24,11 +40,59 @@ export class LedgerService {
     private readonly audit: AuditService,
   ) {}
 
-  async creditEligibleCommissionInTransaction(
+  /**
+   * Authoritative internal path for HELD -> ELIGIBLE.
+   * The status transition, ledger credit, wallet projection, and ledger audit
+   * all use the caller's transaction and roll back together on failure.
+   */
+  async releaseHeldCommissionInTransaction(
+    client: PoolClient,
+    commissionId: string,
+  ): Promise<ReleasedCommission | undefined> {
+    const updated = await client.query<CommissionRow>(
+      `UPDATE commissions
+       SET status = 'ELIGIBLE'
+       WHERE id = $1 AND status = 'HELD' AND eligible_at <= now()
+       RETURNING id, order_id, beneficiary_user_id, source_user_id, level, rate,
+                 eligible_base_amount, commission_amount, currency, status,
+                 completed_at, eligible_at`,
+      [commissionId],
+    );
+    const commission = updated.rows[0];
+    if (!commission) return undefined;
+
+    const ledgerEntry = await this.creditEligibleCommissionInTransaction(client, commission.id);
+    return {
+      id: commission.id,
+      orderId: commission.order_id,
+      beneficiaryUserId: commission.beneficiary_user_id,
+      sourceUserId: commission.source_user_id,
+      level: commission.level,
+      rate: commission.rate,
+      eligibleBaseAmount: commission.eligible_base_amount,
+      commissionAmount: commission.commission_amount,
+      currency: commission.currency,
+      status: 'ELIGIBLE',
+      completedAt: commission.completed_at,
+      eligibleAt: commission.eligible_at,
+      ledgerEntry,
+    };
+  }
+
+  async listForUser(userId: string): Promise<LedgerEntryRecord[]> {
+    const result = await this.database.query<LedgerRow>(
+      `SELECT * FROM ledger_entries
+       WHERE user_id = $1 ORDER BY created_at DESC, id DESC`,
+      [userId],
+    );
+    return result.rows.map(mapLedger);
+  }
+
+  private async creditEligibleCommissionInTransaction(
     client: PoolClient,
     commissionId: string,
   ): Promise<LedgerEntryRecord | undefined> {
-    const commissionResult = await client.query<CommissionRow>(
+    const commissionResult = await client.query<CommissionCreditRow>(
       `SELECT id, beneficiary_user_id, commission_amount, currency, status
        FROM commissions WHERE id = $1 FOR UPDATE`,
       [commissionId],
@@ -76,23 +140,23 @@ export class LedgerService {
     });
     return entry;
   }
-
-  async listForUser(userId: string): Promise<LedgerEntryRecord[]> {
-    const result = await this.database.query<LedgerRow>(
-      `SELECT * FROM ledger_entries
-       WHERE user_id = $1 ORDER BY created_at DESC, id DESC`,
-      [userId],
-    );
-    return result.rows.map(mapLedger);
-  }
 }
 
-type CommissionRow = {
+type CommissionCreditRow = {
   id: string;
   beneficiary_user_id: string;
   commission_amount: string;
   currency: 'YER';
   status: 'HELD' | 'ELIGIBLE' | 'REVERSED';
+};
+type CommissionRow = CommissionCreditRow & {
+  order_id: string;
+  source_user_id: string;
+  level: 1 | 2 | 3;
+  rate: string;
+  eligible_base_amount: string;
+  completed_at: Date;
+  eligible_at: Date;
 };
 type LedgerRow = {
   id: string;
