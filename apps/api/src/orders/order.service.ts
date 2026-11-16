@@ -12,6 +12,7 @@ import { CommissionService } from '../commissions/commission.service.js';
 import { CancelOrderDto, CreateOrderDto, RejectOrderDto } from './order.dto.js';
 import { OrderRepository } from './order.repository.js';
 import { allowedTransitions, type OrderRecord, type OrderStatus } from './order.types.js';
+import { NotificationService } from '../notifications/notification.service.js';
 
 @Injectable()
 export class OrderService {
@@ -19,6 +20,7 @@ export class OrderService {
     private readonly repository: OrderRepository,
     private readonly audit: AuditService,
     @Optional() private readonly commissions?: CommissionService,
+    @Optional() private readonly notifications?: NotificationService,
   ) {}
 
   async create(
@@ -130,6 +132,24 @@ export class OrderService {
         if (nextStatus === 'COMPLETED') {
           if (!this.commissions) throw new Error('Commission service is not configured');
           await this.commissions.distributeForCompletedOrderInTransaction(client, orderId);
+        }
+        if (this.notifications) {
+          const labels: Record<string, { type: string; title: string }> = {
+            APPROVED: { type: 'order.approved', title: 'Order approved' },
+            REJECTED: { type: 'order.rejected', title: 'Order rejected' },
+            COMPLETED: { type: 'order.completed', title: 'Order completed' },
+          };
+          const notification = labels[nextStatus];
+          if (notification) {
+            await this.notifications.createWithClient(client, {
+              userId: current.userId,
+              type: notification.type,
+              title: notification.title,
+              body: `Order ${orderId} changed to ${nextStatus}`,
+              relatedEntityType: 'order',
+              relatedEntityId: orderId,
+            });
+          }
         }
       },
     );

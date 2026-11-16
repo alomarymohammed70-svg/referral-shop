@@ -7,7 +7,9 @@ import {
 import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
+import { decimalToCents } from '../commissions/commission.policy.js';
 import { DatabaseService } from '../database/database.service.js';
+import { pageArgs } from './pagination.js';
 
 @Injectable()
 export class AdminService {
@@ -54,8 +56,9 @@ export class AdminService {
     return { scope: user.roles, metrics, recent: recent.rows };
   }
 
-  async listUsers(search?: string) {
+  async listUsers(search?: string, limit = 50, offset = 0) {
     const term = search?.trim() || null;
+    const page = pageArgs(limit, offset);
     const result = await this.db.query(
       `SELECT u.id, u.phone_number_e164, u.status, u.referral_code, u.referred_by_user_id, u.created_at,
         sponsor.referral_code AS sponsor_referral_code,
@@ -64,10 +67,15 @@ export class AdminService {
        FROM users u LEFT JOIN users sponsor ON sponsor.id = u.referred_by_user_id
        LEFT JOIN user_roles ur ON ur.user_id = u.id
        WHERE ($1::text IS NULL OR u.phone_number_e164 ILIKE '%' || $1 || '%' OR u.referral_code ILIKE '%' || $1 || '%')
-       GROUP BY u.id, sponsor.referral_code ORDER BY u.created_at DESC LIMIT 100`,
-      [term],
+       GROUP BY u.id, sponsor.referral_code ORDER BY u.created_at DESC LIMIT $2 OFFSET $3`,
+      [term, page.limit, page.offset],
     );
-    return result.rows;
+    return {
+      items: result.rows,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: result.rows.length === page.limit,
+    };
   }
 
   async userProfile(id: string) {
@@ -141,33 +149,61 @@ export class AdminService {
     return result;
   }
 
-  listOrders() {
+  listOrders(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
     return this.db
       .query(
-        `SELECT o.*, u.phone_number_e164 FROM orders o JOIN users u ON u.id = o.user_id ORDER BY o.created_at DESC LIMIT 200`,
+        `SELECT o.*, u.phone_number_e164 FROM orders o JOIN users u ON u.id = o.user_id ORDER BY o.created_at DESC LIMIT $1 OFFSET $2`,
+        [page.limit, page.offset],
       )
-      .then((r) => r.rows);
+      .then((r) => ({
+        items: r.rows,
+        limit: page.limit,
+        offset: page.offset,
+        hasMore: r.rows.length === page.limit,
+      }));
   }
-  listCommissions() {
+  listCommissions(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
     return this.db
       .query(
-        `SELECT c.*, b.phone_number_e164 AS beneficiary_phone, s.phone_number_e164 AS source_phone FROM commissions c JOIN users b ON b.id = c.beneficiary_user_id JOIN users s ON s.id = c.source_user_id ORDER BY c.created_at DESC LIMIT 200`,
+        `SELECT c.*, b.phone_number_e164 AS beneficiary_phone, s.phone_number_e164 AS source_phone FROM commissions c JOIN users b ON b.id = c.beneficiary_user_id JOIN users s ON s.id = c.source_user_id ORDER BY c.created_at DESC LIMIT $1 OFFSET $2`,
+        [page.limit, page.offset],
       )
-      .then((r) => r.rows);
+      .then((r) => ({
+        items: r.rows,
+        limit: page.limit,
+        offset: page.offset,
+        hasMore: r.rows.length === page.limit,
+      }));
   }
-  listWithdrawals() {
+  listWithdrawals(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
     return this.db
       .query(
-        `SELECT w.*, u.phone_number_e164 FROM withdrawals w JOIN users u ON u.id = w.user_id ORDER BY w.created_at DESC LIMIT 200`,
+        `SELECT w.*, u.phone_number_e164 FROM withdrawals w JOIN users u ON u.id = w.user_id ORDER BY w.created_at DESC LIMIT $1 OFFSET $2`,
+        [page.limit, page.offset],
       )
-      .then((r) => r.rows);
+      .then((r) => ({
+        items: r.rows,
+        limit: page.limit,
+        offset: page.offset,
+        hasMore: r.rows.length === page.limit,
+      }));
   }
 
-  async wallets() {
+  async wallets(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
     const result = await this.db.query(
-      `SELECT wa.*, u.phone_number_e164 FROM wallet_accounts wa JOIN users u ON u.id = wa.user_id ORDER BY wa.updated_at DESC LIMIT 200`,
+      `SELECT wa.*, u.phone_number_e164 FROM wallet_accounts wa JOIN users u ON u.id = wa.user_id ORDER BY wa.updated_at DESC LIMIT $1 OFFSET $2`,
+      [page.limit, page.offset],
     );
-    return result.rows;
+    return {
+      items: result.rows,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: result.rows.length === page.limit,
+    };
   }
   async walletLedger(userId: string) {
     const result = await this.db.query(
@@ -177,16 +213,28 @@ export class AdminService {
     return result.rows;
   }
 
-  auditLogs(filters: { actor?: string; action?: string; entity?: string }) {
+  auditLogs(filters: { actor?: string; action?: string; entity?: string }, limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
     return this.db
       .query(
         `SELECT al.*, u.phone_number_e164, COALESCE(array_agg(ur.role_key) FILTER (WHERE ur.role_key IS NOT NULL), '{}') roles
       FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_user_id LEFT JOIN user_roles ur ON ur.user_id = al.actor_user_id
       WHERE ($1::uuid IS NULL OR al.actor_user_id = $1) AND ($2::text IS NULL OR al.action ILIKE '%' || $2 || '%')
-        AND ($3::text IS NULL OR al.entity_type = $3) GROUP BY al.id, u.phone_number_e164 ORDER BY al.created_at DESC LIMIT 200`,
-        [filters.actor || null, filters.action || null, filters.entity || null],
+        AND ($3::text IS NULL OR al.entity_type = $3) GROUP BY al.id, u.phone_number_e164 ORDER BY al.created_at DESC LIMIT $4 OFFSET $5`,
+        [
+          filters.actor || null,
+          filters.action || null,
+          filters.entity || null,
+          page.limit,
+          page.offset,
+        ],
       )
-      .then((r) => r.rows);
+      .then((r) => ({
+        items: r.rows,
+        limit: page.limit,
+        offset: page.offset,
+        hasMore: r.rows.length === page.limit,
+      }));
   }
 
   async createAdjustment(
@@ -196,21 +244,23 @@ export class AdminService {
   ) {
     if (dto.reason.trim().length < 10)
       throw new BadRequestException('Reason must be at least 10 characters');
-    const created = await this.db.query<{ id: string }>(
-      `INSERT INTO ledger_adjustments (user_id, amount, direction, reason, created_by) VALUES ($1, $2::numeric, $3, $4, $5) RETURNING id`,
-      [dto.userId, dto.amount, dto.direction, dto.reason.trim(), actor.id],
-    );
-    const adjustmentId = created.rows[0]?.id;
-    if (!adjustmentId) throw new ConflictException('Adjustment was not created');
-    await this.audit.record({
-      actorUserId: actor.id,
-      action: 'ledger_adjustment.created',
-      entityType: 'ledger_adjustment',
-      entityId: adjustmentId,
-      metadata: { direction: dto.direction, amount: dto.amount },
-      ...context,
+    return this.db.transaction(async (client) => {
+      const created = await client.query<{ id: string }>(
+        `INSERT INTO ledger_adjustments (user_id, amount, direction, reason, created_by) VALUES ($1, $2::numeric, $3, $4, $5) RETURNING id`,
+        [dto.userId, dto.amount, dto.direction, dto.reason.trim(), actor.id],
+      );
+      const adjustmentId = created.rows[0]?.id;
+      if (!adjustmentId) throw new ConflictException('Adjustment was not created');
+      await this.audit.recordWithClient(client, {
+        actorUserId: actor.id,
+        action: 'ledger_adjustment.created',
+        entityType: 'ledger_adjustment',
+        entityId: adjustmentId,
+        metadata: { direction: dto.direction, amount: dto.amount },
+        ...context,
+      });
+      return { id: adjustmentId };
     });
-    return { id: adjustmentId };
   }
 
   async approveAdjustment(id: string, actor: AuthenticatedUser, context: RequestContext) {
@@ -224,6 +274,29 @@ export class AdminService {
       if (adjustment.status !== 'PENDING') throw new ConflictException('Adjustment is not pending');
       if (adjustment.created_by === actor.id)
         throw new ConflictException('Creator cannot approve adjustment');
+      const wallet = await client.query<{ available_balance: string }>(
+        'SELECT available_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE',
+        [adjustment.user_id],
+      );
+      const walletRow = wallet.rows[0];
+      if (!walletRow) throw new ConflictException('Wallet account not found');
+      const derived = await client.query<{ balance: string }>(
+        `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0)::numeric AS balance
+         FROM ledger_entries WHERE user_id = $1 AND currency = 'YER'`,
+        [adjustment.user_id],
+      );
+      if (
+        decimalToCents(walletRow.available_balance) !==
+        decimalToCents(derived.rows[0]?.balance ?? '0')
+      ) {
+        throw new ConflictException('Wallet reconciliation mismatch');
+      }
+      if (
+        adjustment.direction === 'DEBIT' &&
+        decimalToCents(walletRow.available_balance) < decimalToCents(adjustment.amount)
+      ) {
+        throw new ConflictException('Insufficient authoritative ledger balance');
+      }
       const entry = await client.query(
         `INSERT INTO ledger_entries (user_id, entry_type, direction, amount, currency, reference_type, reference_id, adjustment_id, description)
         VALUES ($1, 'ADJUSTMENT', $2, $3, 'YER', 'ADJUSTMENT', $4, $4, $5) RETURNING id`,
@@ -271,12 +344,19 @@ export class AdminService {
     );
     return result.rows[0];
   }
-  notifications(userId: string) {
+  notifications(userId: string, limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
     return this.db
-      .query(`SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT 100`, [
-        userId,
-      ])
-      .then((r) => r.rows);
+      .query(
+        `SELECT * FROM notifications WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
+        [userId, page.limit, page.offset],
+      )
+      .then((r) => ({
+        items: r.rows,
+        limit: page.limit,
+        offset: page.offset,
+        hasMore: r.rows.length === page.limit,
+      }));
   }
   async readNotification(userId: string, id: string) {
     const r = await this.db.query(
@@ -284,6 +364,12 @@ export class AdminService {
       [id, userId],
     );
     if (!r.rows[0]) throw new NotFoundException('Notification not found');
+    await this.audit.record({
+      actorUserId: userId,
+      action: 'notification.read',
+      entityType: 'notification',
+      entityId: id,
+    });
     return r.rows[0];
   }
   readAllNotifications(userId: string) {
@@ -292,6 +378,14 @@ export class AdminService {
         `UPDATE notifications SET is_read = true, read_at = COALESCE(read_at, now()) WHERE user_id = $1 AND is_read = false`,
         [userId],
       )
-      .then(() => ({ success: true }));
+      .then(async () => {
+        await this.audit.record({
+          actorUserId: userId,
+          action: 'notification.read_all',
+          entityType: 'notification',
+          entityId: userId,
+        });
+        return { success: true };
+      });
   }
 }

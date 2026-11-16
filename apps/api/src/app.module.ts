@@ -10,6 +10,7 @@ import { OrderModule } from './orders/order.module.js';
 import { WalletModule } from './wallet/wallet.module.js';
 import { WithdrawalModule } from './withdrawals/withdrawal.module.js';
 import { AdminModule } from './admin/admin.module.js';
+import { NotificationModule } from './notifications/notification.module.js';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { AdminModule } from './admin/admin.module.js';
     WalletModule,
     WithdrawalModule,
     AdminModule,
+    NotificationModule,
     HealthModule,
   ],
 })

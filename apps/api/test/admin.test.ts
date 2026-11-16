@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NotFoundException, ConflictException } from '@nestjs/common';
+import 'reflect-metadata';
+import { REQUIRED_ROLES_KEY } from '../src/auth/roles.decorator.js';
+import { AdminController } from '../src/admin/admin.controller.js';
 import { AdminService } from '../src/admin/admin.service.js';
 
 function service(db: any, audit: any = { record: vi.fn(), recordWithClient: vi.fn() }) {
@@ -10,6 +13,20 @@ const actor = { id: 'actor-1', roles: ['system_owner'], status: 'active' } as an
 const context = {};
 
 describe('Phase 9 admin controls', () => {
+  it('keeps sensitive admin role boundaries explicit', () => {
+    const roles = (method: string) =>
+      Reflect.getMetadata(
+        REQUIRED_ROLES_KEY,
+        AdminController.prototype[method as keyof AdminController],
+      );
+    expect(roles('adjustment')).toEqual(['system_owner']);
+    expect(roles('approveAdjustment')).toEqual(['system_owner']);
+    expect(roles('wallets')).toContain('finance_employee');
+    expect(roles('users')).not.toContain('finance_employee');
+    expect(roles('commissions')).not.toContain('product_manager');
+    expect(roles('dashboard')).not.toContain('user');
+  });
+
   it('requires a meaningful reason before creating an adjustment', async () => {
     const db = { query: vi.fn() };
     await expect(
@@ -23,7 +40,8 @@ describe('Phase 9 admin controls', () => {
   });
 
   it('records adjustment creation without mutating ledger directly', async () => {
-    const db = { query: vi.fn().mockResolvedValue({ rows: [{ id: 'adjustment-1' }] }) };
+    const client = { query: vi.fn().mockResolvedValue({ rows: [{ id: 'adjustment-1' }] }) };
+    const db = { transaction: vi.fn(async (callback: any) => callback(client)) };
     const audit = { record: vi.fn(), recordWithClient: vi.fn() };
     const result = await service(db, audit).createAdjustment(
       {
@@ -36,9 +54,10 @@ describe('Phase 9 admin controls', () => {
       context,
     );
     expect(result.id).toBe('adjustment-1');
-    expect(db.query.mock.calls[0][0]).toContain('ledger_adjustments');
-    expect(db.query.mock.calls[0][0]).not.toContain('ledger_entries');
-    expect(audit.record).toHaveBeenCalledWith(
+    expect(client.query.mock.calls[0][0]).toContain('ledger_adjustments');
+    expect(client.query.mock.calls[0][0]).not.toContain('ledger_entries');
+    expect(audit.recordWithClient).toHaveBeenCalledWith(
+      client,
       expect.objectContaining({ action: 'ledger_adjustment.created' }),
     );
   });

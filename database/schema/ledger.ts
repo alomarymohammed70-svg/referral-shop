@@ -11,6 +11,7 @@ export const ledgerEntries = pgTable('ledger_entries', {
   referenceId: uuid('reference_id').notNull(),
   commissionId: uuid('commission_id'),
   withdrawalId: uuid('withdrawal_id'),
+  adjustmentId: uuid('adjustment_id'),
   description: text('description').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
 });

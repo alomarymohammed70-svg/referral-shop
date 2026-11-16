@@ -27,8 +27,12 @@ export class AdminController {
   @Get('dashboard') @Roles(...readAll) dashboard(@Req() req: AuthenticatedRequest) {
     return this.admin.dashboard(req.user!);
   }
-  @Get('users') @Roles(...managers) users(@Query('search') search?: string) {
-    return this.admin.listUsers(search);
+  @Get('users') @Roles(...managers) users(
+    @Query('search') search?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.listUsers(search, Number(limit), Number(offset));
   }
   @Get('users/:id') @Roles(...managers) user(@Param('id') id: string) {
     return this.admin.userProfile(id);
@@ -41,31 +45,49 @@ export class AdminController {
     return this.admin.setUserStatus(id, dto.status, dto.reason, req.user!, context(req));
   }
 
-  @Get('orders') @Roles(...readAll) orders() {
-    return this.admin.listOrders();
+  @Get('orders') @Roles(...readAll) orders(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.listOrders(Number(limit), Number(offset));
   }
-  @Get('commissions') @Roles(...finance, 'system_manager', 'system_owner') commissions() {
-    return this.admin.listCommissions();
+  @Get('commissions') @Roles(...finance) commissions(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.listCommissions(Number(limit), Number(offset));
   }
-  @Get('wallets') @Roles(...finance) wallets() {
-    return this.admin.wallets();
+  @Get('wallets') @Roles(...finance) wallets(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.wallets(Number(limit), Number(offset));
   }
   @Get('wallets/:userId/ledger') @Roles(...finance) ledger(@Param('userId') userId: string) {
     return this.admin.walletLedger(userId);
   }
-  @Get('withdrawals') @Roles(...finance) withdrawals() {
-    return this.admin.listWithdrawals();
+  @Get('withdrawals') @Roles(...finance) withdrawals(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.listWithdrawals(Number(limit), Number(offset));
   }
   @Get('audit') @Roles(...managers) audit(
     @Query('actor') actor?: string,
     @Query('action') action?: string,
     @Query('entity') entity?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
-    return this.admin.auditLogs({
-      ...(actor ? { actor } : {}),
-      ...(action ? { action } : {}),
-      ...(entity ? { entity } : {}),
-    });
+    return this.admin.auditLogs(
+      {
+        ...(actor ? { actor } : {}),
+        ...(action ? { action } : {}),
+        ...(entity ? { entity } : {}),
+      },
+      Number(limit),
+      Number(offset),
+    );
   }
 
   @Post('ledger-adjustments') @Roles('system_owner') adjustment(
@@ -81,8 +103,12 @@ export class AdminController {
     return this.admin.approveAdjustment(id, req.user!, context(req));
   }
 
-  @Get('notifications') @Roles(...readAll) notifications(@Req() req: AuthenticatedRequest) {
-    return this.admin.notifications(req.user!.id);
+  @Get('notifications') @Roles(...readAll) notifications(
+    @Req() req: AuthenticatedRequest,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.notifications(req.user!.id, Number(limit), Number(offset));
   }
   @Post('notifications/:id/read') @Roles(...readAll) readNotification(
     @Param('id') id: string,

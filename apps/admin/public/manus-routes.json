@@ -1,1 +1,14 @@
-{ "routes": [{ "path": "/", "title": "إدارة متجر الإحالة" }] }
+{
+  "routes": [
+    { "path": "/", "title": "إدارة متجر الإحالة" },
+    { "path": "/dashboard", "title": "لوحة المعلومات" },
+    { "path": "/users", "title": "المستخدمون" },
+    { "path": "/products", "title": "المنتجات" },
+    { "path": "/orders", "title": "الطلبات" },
+    { "path": "/commissions", "title": "العمولات" },
+    { "path": "/wallets", "title": "المحافظ" },
+    { "path": "/withdrawals", "title": "السحوبات" },
+    { "path": "/audit", "title": "سجل التدقيق" },
+    { "path": "/notifications", "title": "التنبيهات" }
+  ]
+}

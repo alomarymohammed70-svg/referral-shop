@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
@@ -10,6 +11,7 @@ import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
 import { decimalToCents, centsToDecimal } from '../commissions/commission.policy.js';
 import { DatabaseService } from '../database/database.service.js';
+import { NotificationService } from '../notifications/notification.service.js';
 import type {
   ConfirmTransferDto,
   CreateWithdrawalDto,
@@ -82,6 +84,7 @@ export class WithdrawalService {
   constructor(
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
+    @Optional() private readonly notifications?: NotificationService,
   ) {}
 
   async create(
@@ -254,6 +257,16 @@ export class WithdrawalService {
         metadata: { amount: row.amount },
         ...context,
       });
+      if (this.notifications) {
+        await this.notifications.createWithClient(client, {
+          userId: row.user_id,
+          type: 'withdrawal.approved',
+          title: 'Withdrawal approved',
+          body: `Withdrawal ${row.withdrawal_number} was approved`,
+          relatedEntityType: 'withdrawal',
+          relatedEntityId: withdrawalId,
+        });
+      }
       return mapWithdrawal(updated.rows[0]!);
     });
   }
@@ -333,6 +346,16 @@ export class WithdrawalService {
         metadata: { transferReference: dto.transferReference?.trim() ?? null },
         ...context,
       });
+      if (this.notifications) {
+        await this.notifications.createWithClient(client, {
+          userId: row.user_id,
+          type: 'withdrawal.transferred',
+          title: 'Withdrawal transferred',
+          body: `Withdrawal ${row.withdrawal_number} was transferred`,
+          relatedEntityType: 'withdrawal',
+          relatedEntityId: withdrawalId,
+        });
+      }
       return mapWithdrawal(updated.rows[0]!);
     });
   }
@@ -387,6 +410,16 @@ export class WithdrawalService {
         metadata: { reason },
         ...context,
       });
+      if (this.notifications) {
+        await this.notifications.createWithClient(client, {
+          userId: row.user_id,
+          type: `withdrawal.${finalStatus.toLowerCase()}`,
+          title: `Withdrawal ${finalStatus.toLowerCase()}`,
+          body: `Withdrawal ${row.withdrawal_number} was ${finalStatus.toLowerCase()}`,
+          relatedEntityType: 'withdrawal',
+          relatedEntityId: withdrawalId,
+        });
+      }
       await this.audit.recordWithClient(client, {
         actorUserId,
         action: 'withdrawal.reservation_released',

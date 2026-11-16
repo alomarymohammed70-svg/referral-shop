@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
 import { DatabaseService } from '../database/database.service.js';
 import { LedgerService } from '../ledger/ledger.service.js';
+import { NotificationService } from '../notifications/notification.service.js';
 import {
   calculateCommissionCents,
   centsToDecimal,
@@ -32,6 +33,7 @@ export class CommissionService {
     private readonly database: DatabaseService,
     private readonly audit: AuditService,
     private readonly ledger: LedgerService,
+    @Optional() private readonly notifications?: NotificationService,
   ) {}
 
   /** Internal operation only: no public commission-creation endpoint exists. */
@@ -92,6 +94,16 @@ export class CommissionService {
         entityId: record.id,
         metadata: { orderId: record.orderId, level: record.level, amount: record.commissionAmount },
       });
+      if (this.notifications) {
+        await this.notifications.createWithClient(client, {
+          userId: record.beneficiaryUserId,
+          type: 'commission.created',
+          title: 'Commission created',
+          body: `Commission ${record.id} is held until eligibility`,
+          relatedEntityType: 'commission',
+          relatedEntityId: record.id,
+        });
+      }
       await this.audit.recordWithClient(client, {
         action: 'commission.held',
         entityType: 'commission',
@@ -125,6 +137,16 @@ export class CommissionService {
           entityId: record.id,
           metadata: { eligibleAt: record.eligibleAt.toISOString() },
         });
+        if (this.notifications) {
+          await this.notifications.createWithClient(client, {
+            userId: record.beneficiaryUserId,
+            type: 'commission.eligible',
+            title: 'Commission became eligible',
+            body: `Commission ${record.id} is now eligible`,
+            relatedEntityType: 'commission',
+            relatedEntityId: record.id,
+          });
+        }
       }
       return released;
     });
