@@ -46,7 +46,11 @@ suite('ledger adjustment PostgreSQL integration', () => {
       ] as const) {
         await client.query(
           `INSERT INTO users (id, phone_number_e164, phone_verified_at, password_hash, status, referral_code) VALUES ($1, $2, now(), 'test', 'active', $3)`,
-          [id, `+968${Date.now().toString().slice(-8)}${suffix}`, `APR${Date.now()}${suffix}`],
+          [
+            id,
+            `+968${Date.now().toString().slice(-9)}${suffix === 'A' ? '1' : '2'}`,
+            `APR${Date.now()}${suffix}`,
+          ],
         );
       }
       await client.query('COMMIT');
