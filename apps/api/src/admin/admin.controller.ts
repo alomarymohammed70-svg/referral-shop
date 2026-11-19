@@ -60,12 +60,6 @@ export class AdminController {
   @Get('wallets/:userId/ledger') @Roles(...finance) ledger(@Param('userId') userId: string) {
     return this.admin.walletLedger(userId);
   }
-  @Get('withdrawals') @Roles(...finance) withdrawals(
-    @Query('limit') limit?: string,
-    @Query('offset') offset?: string,
-  ) {
-    return this.admin.listWithdrawals(Number(limit), Number(offset));
-  }
   @Get('audit') @Roles(...managers) audit(
     @Query('actor') actor?: string,
     @Query('action') action?: string,
