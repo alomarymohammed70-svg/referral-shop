@@ -83,11 +83,11 @@ suite('ledger adjustment PostgreSQL integration', () => {
     const admin = makeAdmin();
     const created = await admin.createAdjustment(
       { userId, amount: '10.00', direction: 'CREDIT', reason: 'integration adjustment reason' },
-      actor('creator'),
+      actor(userId),
       {},
     );
     adjustmentIds.push(created.id);
-    await expect(admin.approveAdjustment(created.id, actor('creator'), {})).rejects.toThrow(
+    await expect(admin.approveAdjustment(created.id, actor(userId), {})).rejects.toThrow(
       'Creator cannot approve',
     );
     const results = await Promise.allSettled([
