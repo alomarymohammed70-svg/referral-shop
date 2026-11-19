@@ -70,7 +70,7 @@ export class CommissionService {
         `INSERT INTO commissions
            (order_id, beneficiary_user_id, source_user_id, level, rate,
             eligible_base_amount, commission_amount, currency, status, completed_at, eligible_at)
-         VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, 'YER', 'HELD', $8, $8 + interval '7 days')
+         VALUES ($1, $2, $3, $4, $5::numeric, $6::numeric, $7::numeric, 'YER', 'HELD', $8::timestamptz, $8::timestamptz + interval '7 days')
          ON CONFLICT (order_id, beneficiary_user_id, level) DO NOTHING
          RETURNING *`,
         [
