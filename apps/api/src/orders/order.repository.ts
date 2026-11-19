@@ -191,15 +191,19 @@ export class OrderRepository {
       if (expectedStatus && existing.rows[0].status !== expectedStatus) return undefined;
       const timestamps: Record<OrderStatus, string> = {
         PENDING: '',
-        APPROVED: 'approved_at = now(),',
-        REJECTED: 'rejected_at = now(), rejection_reason = $3,',
-        COMPLETED: 'completed_at = now(),',
-        CANCELLED: 'cancelled_at = now(), cancellation_reason = $3,',
+        APPROVED: 'approved_at = now()',
+        REJECTED: 'rejected_at = now(), rejection_reason = $3',
+        COMPLETED: 'completed_at = now()',
+        CANCELLED: 'cancelled_at = now(), cancellation_reason = $3',
       };
-      const values = [nextStatus, actorUserId, reason ?? null, orderId];
+      const usesReason = nextStatus === 'REJECTED' || nextStatus === 'CANCELLED';
+      const values = usesReason
+        ? [nextStatus, actorUserId, reason ?? null, orderId]
+        : [nextStatus, actorUserId, orderId];
+      const orderIdParameter = usesReason ? '$4' : '$3';
       const updated = await client.query<OrderRow>(
         `UPDATE orders SET status = $1, updated_by = $2, updated_at = now(), ${timestamps[nextStatus]}
-         WHERE id = $4 RETURNING *`,
+         WHERE id = ${orderIdParameter} RETURNING *`,
         values,
       );
       const updatedRow = updated.rows[0];
