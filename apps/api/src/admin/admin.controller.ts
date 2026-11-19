@@ -45,12 +45,6 @@ export class AdminController {
     return this.admin.setUserStatus(id, dto.status, dto.reason, req.user!, context(req));
   }
 
-  @Get('orders') @Roles(...readAll) orders(
-    @Query('limit') limit?: string,
-    @Query('offset') offset?: string,
-  ) {
-    return this.admin.listOrders(Number(limit), Number(offset));
-  }
   @Get('commissions') @Roles(...finance) commissions(
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
