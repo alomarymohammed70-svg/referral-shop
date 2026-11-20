@@ -396,12 +396,21 @@ export class WithdrawalService {
         [row.user_id, row.amount],
       );
       if (!projection.rows[0]) throw new ConflictException('Wallet account not found');
-      const updated = await client.query<WithdrawalRow>(
-        `UPDATE withdrawals
-         SET status = $2, ${finalStatus === 'REJECTED' ? 'rejected_at = now(), rejected_by = $3, rejection_reason = $4' : 'failed_at = now(), failure_reason = $4'}, updated_at = now()
+      const update =
+        finalStatus === 'REJECTED'
+          ? {
+              query: `UPDATE withdrawals
+         SET status = $2, rejected_at = now(), rejected_by = $3, rejection_reason = $4, updated_at = now()
          WHERE id = $1 AND status = $5 RETURNING *`,
-        [withdrawalId, finalStatus, actorUserId, reason, expectedStatus],
-      );
+              values: [withdrawalId, finalStatus, actorUserId, reason, expectedStatus],
+            }
+          : {
+              query: `UPDATE withdrawals
+         SET status = $2, failed_at = now(), failure_reason = $3, updated_at = now()
+         WHERE id = $1 AND status = $4 RETURNING *`,
+              values: [withdrawalId, finalStatus, reason, expectedStatus],
+            };
+      const updated = await client.query<WithdrawalRow>(update.query, update.values);
       await this.audit.recordWithClient(client, {
         actorUserId,
         action: `withdrawal.${finalStatus.toLowerCase()}`,

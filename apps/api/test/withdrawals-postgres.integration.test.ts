@@ -125,7 +125,7 @@ suite('withdrawals PostgreSQL integration', () => {
     const rejected = await service.reject(
       created.id,
       { reason: 'manual review failed' },
-      'finance-1',
+      userId,
       {},
     );
     expect(rejected.status).toBe('REJECTED');
@@ -135,9 +135,7 @@ suite('withdrawals PostgreSQL integration', () => {
       [created.id],
     );
     expect(credits.rows[0]!.count).toBe('1');
-    await expect(
-      service.reject(created.id, { reason: 'retry' }, 'finance-1', {}),
-    ).rejects.toThrow();
+    await expect(service.reject(created.id, { reason: 'retry' }, userId, {})).rejects.toThrow();
   });
 
   it('runs the complete balance cycle without a second debit', async () => {
