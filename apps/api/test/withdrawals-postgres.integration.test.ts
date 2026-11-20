@@ -33,7 +33,7 @@ suite('withdrawals PostgreSQL integration', () => {
     try {
       await client.query('BEGIN');
       database = transactionalDatabase(client);
-      userId = await insertUser(client, '+967700002001', 'WDRUSR01');
+      userId = await insertUser(client, `+967${Date.now().toString().slice(-9)}`, 'WDRUSR01');
       orderId = await insertOrder(client, userId);
       commissionId = await insertCommission(client, orderId, userId);
       await client.query(
