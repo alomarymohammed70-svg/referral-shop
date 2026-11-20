@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { AuthRepository } from '../src/auth/auth.repository.js';
@@ -14,7 +14,7 @@ let database: DatabaseService;
 let userId: string;
 let approverA: string;
 let approverB: string;
-const adjustmentIds: string[] = [];
+let testClient: PoolClient | undefined;
 
 suite('ledger adjustment PostgreSQL integration', () => {
   beforeAll(async () => {
@@ -27,11 +27,13 @@ suite('ledger adjustment PostgreSQL integration', () => {
             : (fallback as T),
     } as any);
     const client = await pool!.connect();
+    testClient = client;
     try {
       userId = randomUUID();
       approverA = randomUUID();
       approverB = randomUUID();
       await client.query('BEGIN');
+      database = transactionalDatabase(client);
       await client.query(
         `INSERT INTO users (id, phone_number_e164, phone_verified_at, password_hash, status, referral_code) VALUES ($1, $2, now(), 'test', 'active', $3)`,
         [userId, `+967${Date.now().toString().slice(-9)}`, `ADJ${Date.now()}`],
@@ -53,29 +55,21 @@ suite('ledger adjustment PostgreSQL integration', () => {
           ],
         );
       }
-      await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
-      throw error;
-    } finally {
       client.release();
+      testClient = undefined;
+      throw error;
     }
   });
 
   afterAll(async () => {
     if (!pool) return;
-    await pool.query(
-      'DELETE FROM audit_logs WHERE entity_type = $1 AND entity_id = ANY($2::text[])',
-      ['ledger_adjustment', adjustmentIds],
-    );
-    await pool.query('DELETE FROM ledger_entries WHERE adjustment_id = ANY($1::uuid[])', [
-      adjustmentIds,
-    ]);
-    await pool.query('DELETE FROM ledger_adjustments WHERE id = ANY($1::uuid[])', [adjustmentIds]);
-    await pool.query('DELETE FROM wallet_accounts WHERE user_id = $1', [userId]);
-    await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [[approverA, approverB]]);
-    await pool.query('DELETE FROM users WHERE id = $1', [userId]);
-    await database.onModuleDestroy();
+    if (testClient) {
+      await testClient.query('ROLLBACK');
+      testClient.release();
+      testClient = undefined;
+    }
     await pool.end();
   });
 
@@ -86,7 +80,6 @@ suite('ledger adjustment PostgreSQL integration', () => {
       actor(userId),
       {},
     );
-    adjustmentIds.push(created.id);
     await expect(admin.approveAdjustment(created.id, actor(userId), {})).rejects.toThrow(
       'Creator cannot approve',
     );
@@ -95,13 +88,15 @@ suite('ledger adjustment PostgreSQL integration', () => {
       admin.approveAdjustment(created.id, actor(approverB), {}),
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    const entries = await pool!.query(`SELECT id FROM ledger_entries WHERE adjustment_id = $1`, [
-      created.id,
-    ]);
+    const entries = await testClient!.query(
+      `SELECT id FROM ledger_entries WHERE adjustment_id = $1`,
+      [created.id],
+    );
     expect(entries.rows).toHaveLength(1);
-    const adjustment = await pool!.query(`SELECT status FROM ledger_adjustments WHERE id = $1`, [
-      created.id,
-    ]);
+    const adjustment = await testClient!.query(
+      `SELECT status FROM ledger_adjustments WHERE id = $1`,
+      [created.id],
+    );
     expect(adjustment.rows[0].status).toBe('APPLIED');
   });
 });
@@ -110,6 +105,37 @@ function makeAdmin() {
   const auth = new AuthRepository(database);
   return new AdminService(database, new AuditService(auth));
 }
+
+let savepointCounter = 0;
+
+function transactionalDatabase(client: PoolClient): DatabaseService {
+  let queue = Promise.resolve();
+  return {
+    query: (text: string, values?: unknown[]) => client.query(text, values),
+    transaction: async <T>(callback: (transactionClient: PoolClient) => Promise<T>) => {
+      const run = queue.then(async () => {
+        const savepoint = `admin_adjustment_test_${++savepointCounter}`;
+        await client.query(`SAVEPOINT ${savepoint}`);
+        try {
+          const result = await callback(client);
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+          return result;
+        } catch (error) {
+          await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+          throw error;
+        }
+      });
+      queue = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+    onModuleDestroy: async () => undefined,
+  } as unknown as DatabaseService;
+}
+
 function actor(id: string) {
   return { id, roles: ['system_owner'], status: 'active' } as any;
 }
