@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Pool, type PoolClient } from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AuditService } from '../src/audit/audit.service.js';
 import { AuthRepository } from '../src/auth/auth.repository.js';
 import { DatabaseService } from '../src/database/database.service.js';
@@ -14,7 +14,9 @@ let database: DatabaseService;
 let userId: string;
 let orderId: string;
 let commissionId: string;
-const withdrawalIds: string[] = [];
+let testClient: PoolClient | undefined;
+let savepointCounter = 0;
+let currentTestSavepoint: string | undefined;
 
 suite('withdrawals PostgreSQL integration', () => {
   beforeAll(async () => {
@@ -27,8 +29,10 @@ suite('withdrawals PostgreSQL integration', () => {
       },
     } as any);
     const client = await pool!.connect();
+    testClient = client;
     try {
       await client.query('BEGIN');
+      database = transactionalDatabase(client);
       userId = await insertUser(client, '+967700002001', 'WDRUSR01');
       orderId = await insertOrder(client, userId);
       commissionId = await insertCommission(client, orderId, userId);
@@ -44,57 +48,44 @@ suite('withdrawals PostgreSQL integration', () => {
          VALUES ($1, 'YER', 20000)`,
         [userId],
       );
-      await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
-      throw error;
-    } finally {
       client.release();
+      testClient = undefined;
+      throw error;
     }
   });
 
   afterAll(async () => {
     if (!pool) return;
-    await pool.query('DELETE FROM audit_logs WHERE entity_id = ANY($1::text[])', [withdrawalIds]);
-    await pool.query('DELETE FROM ledger_entries WHERE withdrawal_id = ANY($1::uuid[])', [
-      withdrawalIds,
-    ]);
-    await pool.query('DELETE FROM withdrawals WHERE id = ANY($1::uuid[])', [withdrawalIds]);
-    await pool.query('DELETE FROM wallet_accounts WHERE user_id = $1', [userId]);
-    await pool.query('DELETE FROM ledger_entries WHERE commission_id = $1', [commissionId]);
-    await pool.query('DELETE FROM commissions WHERE id = $1', [commissionId]);
-    await pool.query('DELETE FROM orders WHERE id = $1', [orderId]);
-    await pool.query('DELETE FROM users WHERE id = $1', [userId]);
-    await database.onModuleDestroy();
+    if (testClient) {
+      await testClient.query('ROLLBACK');
+      testClient.release();
+      testClient = undefined;
+    }
     await pool.end();
   });
 
   beforeEach(async () => {
-    await pool!.query(
-      `DELETE FROM audit_logs WHERE entity_type = 'withdrawal'
-       AND entity_id IN (SELECT id::text FROM withdrawals WHERE user_id = $1)`,
-      [userId],
-    );
-    await pool!.query(
-      `DELETE FROM ledger_entries WHERE withdrawal_id IN
-       (SELECT id FROM withdrawals WHERE user_id = $1)`,
-      [userId],
-    );
-    await pool!.query('DELETE FROM withdrawals WHERE user_id = $1', [userId]);
-    await pool!.query('UPDATE wallet_accounts SET available_balance = 20000 WHERE user_id = $1', [
-      userId,
-    ]);
+    currentTestSavepoint = `withdrawal_test_${++savepointCounter}`;
+    await testClient!.query(`SAVEPOINT ${currentTestSavepoint}`);
+  });
+
+  afterEach(async () => {
+    const savepoint = currentTestSavepoint!;
+    await testClient!.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+    await testClient!.query(`RELEASE SAVEPOINT ${savepoint}`);
+    currentTestSavepoint = undefined;
   });
 
   it('creates one immutable reservation debit and reduces available balance', async () => {
     const service = makeService();
     const result = await service.create(createDto('10000.00'), authUser(), 'w-key-1', {});
-    withdrawalIds.push(result.id);
-    const ledger = await pool!.query<{ direction: string; amount: string }>(
+    const ledger = await testClient!.query<{ direction: string; amount: string }>(
       `SELECT direction, amount::text FROM ledger_entries WHERE withdrawal_id = $1`,
       [result.id],
     );
-    const wallet = await pool!.query<{ available_balance: string }>(
+    const wallet = await testClient!.query<{ available_balance: string }>(
       'SELECT available_balance::text FROM wallet_accounts WHERE user_id = $1',
       [userId],
     );
@@ -112,13 +103,11 @@ suite('withdrawals PostgreSQL integration', () => {
     ]);
     const succeeded = results.filter((result) => result.status === 'fulfilled');
     expect(succeeded).toHaveLength(1);
-    if (succeeded[0]?.status === 'fulfilled') withdrawalIds.push(succeeded[0].value.id);
   });
 
   it('returns the same withdrawal for an idempotent retry and rejects changed payload', async () => {
     const service = makeService();
     const first = await service.create(createDto('10000.00'), authUser(), 'w-key-retry', {});
-    withdrawalIds.push(first.id);
     const retry = await service.create(createDto('10000.00'), authUser(), 'w-key-retry', {});
     expect(retry.id).toBe(first.id);
     await expect(
@@ -129,7 +118,6 @@ suite('withdrawals PostgreSQL integration', () => {
   it('releases reservation atomically on rejection and prevents a second rejection', async () => {
     const service = makeService();
     const created = await service.create(createDto('10000.00'), authUser(), 'w-key-reject', {});
-    withdrawalIds.push(created.id);
     const rejected = await service.reject(
       created.id,
       { reason: 'manual review failed' },
@@ -137,7 +125,7 @@ suite('withdrawals PostgreSQL integration', () => {
       {},
     );
     expect(rejected.status).toBe('REJECTED');
-    const credits = await pool!.query<{ count: string }>(
+    const credits = await testClient!.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM ledger_entries
        WHERE withdrawal_id = $1 AND direction = 'CREDIT'`,
       [created.id],
@@ -156,10 +144,9 @@ suite('withdrawals PostgreSQL integration', () => {
       'w-key-cycle-reject',
       {},
     );
-    withdrawalIds.push(rejected.id);
     await service.reject(rejected.id, { reason: 'reject cycle' }, userId, {});
 
-    const afterReject = await pool!.query<{ balance: string }>(
+    const afterReject = await testClient!.query<{ balance: string }>(
       `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
       [userId],
     );
@@ -171,7 +158,6 @@ suite('withdrawals PostgreSQL integration', () => {
       'w-key-cycle-transfer',
       {},
     );
-    withdrawalIds.push(transferred.id);
     await service.approve(transferred.id, userId, {});
     const result = await service.confirmTransfer(
       transferred.id,
@@ -182,7 +168,7 @@ suite('withdrawals PostgreSQL integration', () => {
     );
     expect(result.status).toBe('TRANSFERRED');
 
-    const entries = await pool!.query<{ direction: string; count: string }>(
+    const entries = await testClient!.query<{ direction: string; count: string }>(
       `SELECT direction, COUNT(*)::text AS count FROM ledger_entries
        WHERE withdrawal_id = $1 GROUP BY direction ORDER BY direction`,
       [transferred.id],
@@ -191,7 +177,7 @@ suite('withdrawals PostgreSQL integration', () => {
     await expect(
       service.fail(transferred.id, { reason: 'cannot fail completed transfer' }, userId, {}),
     ).rejects.toThrow();
-    const finalBalance = await pool!.query<{ balance: string }>(
+    const finalBalance = await testClient!.query<{ balance: string }>(
       `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
       [userId],
     );
@@ -201,7 +187,6 @@ suite('withdrawals PostgreSQL integration', () => {
   it('releases an APPROVED reservation on FAILED, but never after TRANSFERRED', async () => {
     const service = makeService();
     const failed = await service.create(createDto('10000.00'), authUser(), 'w-key-failed', {});
-    withdrawalIds.push(failed.id);
     await service.approve(failed.id, userId, {});
     const failedResult = await service.fail(
       failed.id,
@@ -211,7 +196,7 @@ suite('withdrawals PostgreSQL integration', () => {
     );
     expect(failedResult.status).toBe('FAILED');
 
-    const failedCredits = await pool!.query<{ count: string }>(
+    const failedCredits = await testClient!.query<{ count: string }>(
       `SELECT COUNT(*)::text AS count FROM ledger_entries
        WHERE withdrawal_id = $1 AND direction = 'CREDIT'`,
       [failed.id],
@@ -232,6 +217,34 @@ suite('withdrawals PostgreSQL integration', () => {
 function makeService(): WithdrawalService {
   const audit = new AuditService(new AuthRepository(database));
   return new WithdrawalService(database, audit);
+}
+
+function transactionalDatabase(client: PoolClient): DatabaseService {
+  let queue = Promise.resolve();
+  return {
+    query: (text: string, values?: unknown[]) => client.query(text, values),
+    transaction: async <T>(callback: (transactionClient: PoolClient) => Promise<T>) => {
+      const run = queue.then(async () => {
+        const savepoint = `withdrawal_service_${++savepointCounter}`;
+        await client.query(`SAVEPOINT ${savepoint}`);
+        try {
+          const result = await callback(client);
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+          return result;
+        } catch (error) {
+          await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          await client.query(`RELEASE SAVEPOINT ${savepoint}`);
+          throw error;
+        }
+      });
+      queue = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+    onModuleDestroy: async () => undefined,
+  } as unknown as DatabaseService;
 }
 
 function authUser() {
