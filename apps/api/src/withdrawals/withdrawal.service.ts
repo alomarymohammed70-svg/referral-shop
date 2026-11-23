@@ -26,6 +26,7 @@ export interface WithdrawalRecord {
   id: string;
   withdrawalNumber: string;
   userId: string;
+  phoneNumber?: string | undefined;
   amount: string;
   currency: 'YER';
   fee: string;
@@ -75,6 +76,7 @@ type WithdrawalRow = {
   approved_by: string | null;
   rejected_by: string | null;
   transferred_by: string | null;
+  phone_number_e164?: string | null;
 };
 
 type LedgerRow = { id: string };
@@ -230,7 +232,12 @@ export class WithdrawalService {
 
   listAdmin(): Promise<WithdrawalRecord[]> {
     return this.database
-      .query<WithdrawalRow>('SELECT * FROM withdrawals ORDER BY created_at DESC, id DESC')
+      .query<WithdrawalRow>(
+        `SELECT w.*, u.phone_number_e164
+         FROM withdrawals w
+         JOIN users u ON u.id = w.user_id
+         ORDER BY w.created_at DESC, w.id DESC`,
+      )
       .then((result) => result.rows.map(mapWithdrawal));
   }
 
@@ -521,6 +528,7 @@ function mapWithdrawal(row: WithdrawalRow): WithdrawalRecord {
     id: row.id,
     withdrawalNumber: row.withdrawal_number,
     userId: row.user_id,
+    phoneNumber: row.phone_number_e164 ?? undefined,
     amount: row.amount,
     currency: row.currency,
     fee: row.fee,

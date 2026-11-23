@@ -214,6 +214,17 @@ suite('withdrawals PostgreSQL integration', () => {
       ),
     ).rejects.toThrow();
   });
+
+  it('includes joined user phone number in listAdmin for admin UI consumption', async () => {
+    const service = makeService();
+    const created = await service.create(createDto('10000.00'), authUser(), 'w-key-admin-list', {});
+    const list = await service.listAdmin();
+    const found = list.find((item) => item.id === created.id);
+    expect(found).toBeDefined();
+    expect(found!.withdrawalNumber).toBe(created.withdrawalNumber);
+    expect(found!.phoneNumber).toBeDefined();
+    expect(found!.phoneNumber).toMatch(/^\+967/);
+  });
 });
 
 function makeService(): WithdrawalService {

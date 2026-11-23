@@ -1,0 +1,152 @@
+export const ADMIN_ROLES = [
+  'order_employee',
+  'finance_employee',
+  'product_manager',
+  'system_manager',
+  'system_owner',
+] as const;
+
+export const PRODUCT_ROLES = ['product_manager', 'system_manager', 'system_owner'] as const;
+export const ADJUSTMENT_VIEW_ROLES = ['finance_employee', 'system_manager', 'system_owner'] as const;
+export const ADJUSTMENT_MUTATE_ROLES = ['system_owner'] as const;
+
+export type AdminRoleKey = (typeof ADMIN_ROLES)[number];
+export type ProductRoleKey = (typeof PRODUCT_ROLES)[number];
+export type AdjustmentViewRoleKey = (typeof ADJUSTMENT_VIEW_ROLES)[number];
+export type AdjustmentMutateRoleKey = (typeof ADJUSTMENT_MUTATE_ROLES)[number];
+
+export const ROLE_LABELS: Record<string, string> = {
+  user: 'مستخدم (عميل)',
+  order_employee: 'موظف طلبات',
+  finance_employee: 'موظف مالي',
+  product_manager: 'مدير منتجات',
+  system_manager: 'مدير نظام',
+  system_owner: 'مالك النظام',
+};
+
+export interface CurrentUser {
+  id: string;
+  phoneNumberE164: string;
+  phoneVerifiedAt?: string | null;
+  status: string;
+  referralCode: string;
+  referredByUserId?: string | null;
+  roles: string[];
+}
+
+export class AuthError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+    public readonly details?: unknown,
+  ) {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
+
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
+
+export function hasAdminRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.some((role) => (ADMIN_ROLES as readonly string[]).includes(role));
+}
+
+export function hasProductRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.some((role) => (PRODUCT_ROLES as readonly string[]).includes(role));
+}
+
+export function hasAdjustmentViewRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.some((role) => (ADJUSTMENT_VIEW_ROLES as readonly string[]).includes(role));
+}
+
+export function hasAdjustmentMutateRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.some((role) => (ADJUSTMENT_MUTATE_ROLES as readonly string[]).includes(role));
+}
+
+export function formatRoleLabels(roles?: string[] | null): string {
+  if (!roles || !roles.length) return 'بدون دور';
+  return roles.map((r) => ROLE_LABELS[r] ?? r).join('، ');
+}
+
+export async function getCurrentUser(apiBase = API_BASE): Promise<CurrentUser | null> {
+  const response = await fetch(`${apiBase}/auth/me`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+  });
+
+  if (response.status === 401) {
+    return null;
+  }
+
+  if (!response.ok) {
+    if (response.status === 403) {
+      throw new AuthError(403, 'غير مصرح لك بالوصول إلى لوحة الإدارة — يتطلب دورًا إداريًا');
+    }
+    throw new Error(`فشل التحقق من الجلسة (HTTP ${response.status})`);
+  }
+
+  const data = await response.json();
+  return (data?.user as CurrentUser) ?? null;
+}
+
+export async function loginAdmin(
+  phoneNumber: string,
+  password: string,
+  apiBase = API_BASE,
+): Promise<CurrentUser> {
+  const trimmedPhone = phoneNumber.trim();
+  if (!trimmedPhone || !password) {
+    throw new Error('يرجى إدخال رقم الهاتف وكلمة المرور');
+  }
+
+  const response = await fetch(`${apiBase}/auth/login`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ phoneNumber: trimmedPhone, password }),
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new AuthError(401, 'رقم الهاتف أو كلمة المرور غير صحيحة');
+    }
+    if (response.status === 429) {
+      throw new AuthError(429, 'تم تجاوز عدد المحاولات المسموح بها، يرجى المحاولة لاحقًا');
+    }
+    let msg = 'تعذر تسجيل الدخول، يرجى التحقق من صحة البيانات';
+    try {
+      const err = await response.json();
+      if (err?.message) {
+        msg = Array.isArray(err.message) ? err.message.join('، ') : String(err.message);
+      }
+    } catch {
+      // fallback to default msg
+    }
+    throw new AuthError(response.status, msg);
+  }
+
+  const data = await response.json();
+  const user = data?.user as CurrentUser;
+  if (!user || !hasAdminRole(user.roles)) {
+    throw new AuthError(403, 'غير مصرح لك بالوصول إلى لوحة الإدارة — يتطلب دورًا إداريًا');
+  }
+
+  return user;
+}
+
+export async function logoutAdmin(apiBase = API_BASE): Promise<void> {
+  try {
+    await fetch(`${apiBase}/auth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' },
+    });
+  } catch {
+    // Local session clearing still proceeds if network request fails
+  }
+}

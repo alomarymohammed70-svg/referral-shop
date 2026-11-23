@@ -28,6 +28,14 @@ export class ProductRepository {
     return Promise.all(result.rows.map((row) => this.loadDetails(row)));
   }
 
+  async listAdmin(): Promise<ProductDetails[]> {
+    const result = await this.database.query<ProductRow>(
+      `SELECT * FROM products
+       ORDER BY updated_at DESC, id DESC`,
+    );
+    return Promise.all(result.rows.map((row) => this.loadDetails(row)));
+  }
+
   async findPublicById(id: string): Promise<ProductDetails | undefined> {
     const result = await this.database.query<ProductRow>(
       `SELECT * FROM products

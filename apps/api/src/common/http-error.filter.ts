@@ -9,11 +9,19 @@ export class HttpErrorFilter implements ExceptionFilter {
     const request = http.getRequest<FastifyRequest>();
     const status =
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR;
-    const message =
-      exception instanceof HttpException ? exception.getResponse() : 'Internal server error';
 
+    let message: unknown;
     if (status >= 500) {
-      console.error('Unhandled API error', { method: request.method, url: request.url, status });
+      message = 'Internal server error';
+      console.error('Unhandled API error', {
+        method: request.method,
+        url: request.url,
+        status,
+        requestId: request.id,
+      });
+    } else {
+      message =
+        exception instanceof HttpException ? exception.getResponse() : 'Internal server error';
     }
 
     response.status(status).send({

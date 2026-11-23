@@ -111,7 +111,7 @@ export class LedgerService {
           reference_id, commission_id, description)
        VALUES ($1, 'COMMISSION', 'CREDIT', $2::numeric, 'YER', 'COMMISSION', $3, $3,
           'Commission credit')
-       ON CONFLICT (reference_type, reference_id, entry_type) DO NOTHING
+       ON CONFLICT (reference_type, reference_id, entry_type, direction) DO NOTHING
        RETURNING *`,
       [commission.beneficiary_user_id, commission.commission_amount, commission.id],
     );

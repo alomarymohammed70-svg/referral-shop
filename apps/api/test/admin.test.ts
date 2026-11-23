@@ -21,6 +21,9 @@ describe('Phase 9 admin controls', () => {
       );
     expect(roles('adjustment')).toEqual(['system_owner']);
     expect(roles('approveAdjustment')).toEqual(['system_owner']);
+    expect(roles('adjustments')).toContain('finance_employee');
+    expect(roles('adjustments')).toContain('system_owner');
+    expect(roles('adjustments')).not.toContain('user');
     expect(roles('wallets')).toContain('finance_employee');
     expect(roles('users')).not.toContain('finance_employee');
     expect(roles('commissions')).not.toContain('product_manager');
@@ -81,5 +84,30 @@ describe('Phase 9 admin controls', () => {
       NotFoundException,
     );
     expect(db.query.mock.calls[0][1]).toEqual(['notification-1', 'user-1']);
+  });
+
+  it('lists ledger adjustments with pagination', async () => {
+    const db = {
+      query: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            id: 'adj-1',
+            user_id: 'user-1',
+            amount: '500.00',
+            direction: 'CREDIT',
+            reason: 'Credit adjustment',
+            status: 'PENDING',
+          },
+        ],
+      }),
+    };
+    const result = await service(db).listAdjustments(10, 0);
+    expect(result.items).toHaveLength(1);
+    expect(result.limit).toBe(10);
+    expect(result.offset).toBe(0);
+    expect(db.query).toHaveBeenCalledWith(
+      expect.stringContaining('ledger_adjustments'),
+      [10, 0],
+    );
   });
 });

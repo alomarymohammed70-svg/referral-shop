@@ -2,6 +2,7 @@ import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { AuditService } from '../audit/audit.service.js';
+import { AuthRateLimitService } from './auth-rate-limit.service.js';
 import { AuthService } from './auth.service.js';
 import { LoginDto, RegisterDto, RequestOtpDto } from './auth.dto.js';
 import { OtpService } from './otp.service.js';
@@ -16,11 +17,14 @@ export class AuthController {
     private readonly otp: OtpService,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
+    private readonly rateLimit: AuthRateLimitService,
   ) {}
 
   @Post('otp/request')
   @ApiOperation({ summary: 'Request a registration OTP' })
   async requestOtp(@Body() dto: RequestOtpDto, @Req() request: FastifyRequest) {
+    const ip = request.ip ?? 'unknown';
+    await this.rateLimit.allowOtpRequest(`otp:ip:${ip}`);
     return this.otp.request(dto.phoneNumber, 'registration', request.id);
   }
 
@@ -66,7 +70,7 @@ export class AuthController {
   ) {
     const token = request.cookies?.[this.sessions.getCookieName()];
     await this.auth.logout(token, this.context(request), request.user?.id);
-    reply.clearCookie(this.sessions.getCookieName(), { path: '/' });
+    reply.clearCookie(this.sessions.getCookieName(), this.sessions.getClearCookieOptions());
     return { success: true };
   }
 

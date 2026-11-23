@@ -29,7 +29,13 @@ export class AuthService {
     const phoneNumberE164 = this.phone.normalize(dto.phoneNumber);
     const passwordHash = await this.password.hash(dto.password);
     const authenticatedUser = await this.database.transaction(async (client) => {
-      await this.verifyOtpInsideTransaction(client, phoneNumberE164, dto.otp, context.requestId);
+      const otpVerified = await this.verifyOtpInsideTransaction(
+        client,
+        phoneNumberE164,
+        dto.otp,
+        context.requestId,
+      );
+      if (!otpVerified) return undefined;
       const existing = await this.repository.findUserByPhone(phoneNumberE164);
       if (existing) throw new ConflictException('Unable to complete registration');
 
@@ -70,13 +76,15 @@ export class AuthService {
         roles: ['user' as const],
       };
     });
+    if (!authenticatedUser) throw new UnauthorizedException('Unable to complete registration');
     const sessionToken = await this.sessions.create(authenticatedUser, context);
     return { user: authenticatedUser, sessionToken };
   }
 
   async login(dto: LoginDto, context: RequestContext) {
     const phoneNumberE164 = this.phone.normalize(dto.phoneNumber);
-    this.rateLimit.assertLoginAllowed(context.ipAddress ?? 'unknown');
+    const rateLimitKeys = [`ip:${context.ipAddress ?? 'unknown'}`, `account:${phoneNumberE164}`];
+    await this.rateLimit.allowLoginAttempt(rateLimitKeys);
     const user = await this.repository.findUserByPhone(phoneNumberE164);
     const validPassword = await this.password.verify(dto.password, user?.passwordHash);
     if (!user || !validPassword || user.status !== 'active') {
@@ -88,13 +96,12 @@ export class AuthService {
         ipAddress: context.ipAddress,
         metadata: { reason: 'invalid_credentials_or_inactive_account' },
       });
-      this.rateLimit.recordFailure(context.ipAddress ?? 'unknown');
       throw new UnauthorizedException('Invalid credentials');
     }
     const authenticatedUser = await this.repository.findUserById(user.id);
     if (!authenticatedUser) throw new UnauthorizedException('Invalid credentials');
     const sessionToken = await this.sessions.create(authenticatedUser, context);
-    this.rateLimit.reset(context.ipAddress ?? 'unknown');
+    this.rateLimit.reset(rateLimitKeys);
     await this.audit.record({
       actorUserId: user.id,
       action: 'login.success',
@@ -123,14 +130,14 @@ export class AuthService {
     phone: string,
     code: string,
     requestId?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const challenge = await this.repository.getActiveOtpForUpdate(client, phone, 'registration');
     if (
       !challenge ||
       new Date(challenge.expires_at) <= new Date() ||
       challenge.attempts >= challenge.max_attempts
     ) {
-      throw new UnauthorizedException('Unable to complete registration');
+      return false;
     }
     await this.repository.incrementOtpAttempts(client, challenge.id);
     const provided = Buffer.from(this.otp.hashCode(code), 'hex');
@@ -149,7 +156,7 @@ export class AuthService {
         },
         client,
       );
-      throw new UnauthorizedException('Unable to complete registration');
+      return false;
     }
     await this.repository.consumeOtp(client, challenge.id);
     await this.repository.insertAudit(
@@ -162,5 +169,6 @@ export class AuthService {
       },
       client,
     );
+    return true;
   }
 }

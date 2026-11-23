@@ -98,6 +98,13 @@ suite('ledger adjustment PostgreSQL integration', () => {
       [created.id],
     );
     expect(adjustment.rows[0].status).toBe('APPLIED');
+
+    const list = await admin.listAdjustments(10, 0);
+    const found = list.items.find((item: any) => item.id === created.id);
+    expect(found).toBeDefined();
+    expect(found.status).toBe('APPLIED');
+    expect(found.user_phone).toBeDefined();
+    expect(found.creator_phone).toBeDefined();
   });
 });
 

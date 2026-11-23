@@ -18,6 +18,8 @@ const product = {
 
 function setup() {
   const repository: any = {
+    listPublic: vi.fn(async () => [product]),
+    listAdmin: vi.fn(async () => [product]),
     findById: vi.fn(async () => ({ ...product, images: [], currentPrice: null })),
     createProduct: vi.fn(async () => product),
     updateProduct: vi.fn(async () => product),
@@ -64,6 +66,14 @@ function setup() {
 }
 
 describe('product service', () => {
+  it('lists all products for administrators via repository', async () => {
+    const { service, repository } = setup();
+    const result = await service.listAdmin();
+    expect(repository.listAdmin).toHaveBeenCalled();
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe(product.id);
+  });
+
   it('creates a product with server-owned actor fields and audit event', async () => {
     const { service, repository, audit } = setup();
     await service.create(

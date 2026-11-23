@@ -1,6 +1,18 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import {
+  API_BASE,
+  AuthError,
+  CurrentUser,
+  formatRoleLabels,
+  getCurrentUser,
+  hasAdminRole,
+  hasProductRole,
+  hasAdjustmentViewRole,
+  hasAdjustmentMutateRole,
+  logoutAdmin,
+} from './auth';
 
 type Section =
   | 'dashboard'
@@ -9,25 +21,59 @@ type Section =
   | 'products'
   | 'commissions'
   | 'wallets'
+  | 'ledger-adjustments'
   | 'withdrawals'
   | 'audit'
   | 'notifications';
-const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
 
-async function api(path: string, init?: RequestInit) {
-  const response = await fetch(`${API}${path}`, {
+export async function api(path: string, init?: RequestInit) {
+  const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     credentials: 'include',
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   });
-  if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new AuthError(401, 'انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+    }
+    if (response.status === 403) {
+      throw new AuthError(403, 'غير مصرح لك بتنفيذ هذه العملية (صلاحيات غير كافية)');
+    }
+    let message = `HTTP ${response.status}`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.message) {
+        message = Array.isArray(errJson.message) ? errJson.message.join('، ') : String(errJson.message);
+      }
+    } catch {
+      const text = await response.text().catch(() => '');
+      if (text) message = text;
+    }
+    throw new Error(message);
+  }
   return response.json();
 }
 
-export default function AdminPanel({ initialSection = 'dashboard' }: { initialSection?: Section }) {
+export default function AdminPanel({
+  initialSection = 'dashboard',
+  initialUser = null,
+  initialAuthStatus,
+}: {
+  initialSection?: Section;
+  initialUser?: CurrentUser | null;
+  initialAuthStatus?: 'checking' | 'authenticated' | 'unauthenticated' | 'forbidden';
+}) {
+  const [authStatus, setAuthStatus] = useState<'checking' | 'authenticated' | 'unauthenticated' | 'forbidden'>(
+    initialAuthStatus ?? (initialUser ? (hasAdminRole(initialUser.roles) ? 'authenticated' : 'forbidden') : 'checking'),
+  );
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null>(initialUser);
   const [section, setSection] = useState<Section>(initialSection);
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState('');
+  const [successMessage, setSuccessMessage] = useState('');
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [showCreateProduct, setShowCreateProduct] = useState(false);
+  const [showCreateAdjustment, setShowCreateAdjustment] = useState(false);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const sections: { id: Section; label: string; path: string }[] = [
@@ -37,34 +83,86 @@ export default function AdminPanel({ initialSection = 'dashboard' }: { initialSe
     { id: 'orders', label: 'الطلبات', path: '/orders' },
     { id: 'commissions', label: 'العمولات', path: '/commissions' },
     { id: 'wallets', label: 'المحافظ والـ Ledger', path: '/wallets' },
+    { id: 'ledger-adjustments', label: 'تسويات الأستاذ العام', path: '/ledger-adjustments' },
     { id: 'withdrawals', label: 'السحوبات', path: '/withdrawals' },
     { id: 'audit', label: 'سجل التدقيق', path: '/audit' },
     { id: 'notifications', label: 'التنبيهات', path: '/notifications' },
   ];
+
   useEffect(() => {
-    void load(section);
-  }, [section]);
+    if (initialAuthStatus) return;
+    let active = true;
+    async function checkAuth() {
+      try {
+        const user = await getCurrentUser();
+        if (!active) return;
+        if (!user) {
+          setAuthStatus('unauthenticated');
+          return;
+        }
+        if (!hasAdminRole(user.roles)) {
+          setCurrentUser(user);
+          setAuthStatus('forbidden');
+          return;
+        }
+        setCurrentUser(user);
+        setAuthStatus('authenticated');
+      } catch (err: unknown) {
+        if (!active) return;
+        if (err instanceof AuthError && err.statusCode === 403) {
+          setAuthStatus('forbidden');
+        } else {
+          setAuthStatus('unauthenticated');
+        }
+      }
+    }
+    void checkAuth();
+    return () => {
+      active = false;
+    };
+  }, [initialAuthStatus]);
+
+  useEffect(() => {
+    if (authStatus === 'authenticated') {
+      void load(section);
+    }
+  }, [section, authStatus]);
+
   async function load(target: Section, query = '') {
     setLoading(true);
     setError('');
+    setSuccessMessage('');
     try {
       const path =
         target === 'dashboard'
           ? '/admin/dashboard'
           : target === 'products'
-            ? '/products'
-            : target === 'audit'
-              ? '/admin/audit'
-              : target === 'notifications'
-                ? '/admin/notifications'
-                : `/admin/${target}${target === 'users' && query ? `?search=${encodeURIComponent(query)}` : ''}`;
+            ? '/admin/products'
+            : target === 'ledger-adjustments'
+              ? '/admin/ledger-adjustments'
+              : target === 'audit'
+                ? '/admin/audit'
+                : target === 'notifications'
+                  ? '/admin/notifications'
+                  : `/admin/${target}${target === 'users' && query ? `?search=${encodeURIComponent(query)}` : ''}`;
       setData(await api(path));
-    } catch (e) {
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بالوصول لهذا القسم (صلاحيات غير كافية)');
+        return;
+      }
       setError(e instanceof Error ? e.message : 'تعذر تحميل البيانات');
     } finally {
       setLoading(false);
     }
   }
+
   async function updateUser(id: string, status: 'active' | 'suspended') {
     const reason = window.prompt(status === 'active' ? 'سبب التفعيل' : 'سبب التعطيل');
     if (!reason) return;
@@ -74,14 +172,427 @@ export default function AdminPanel({ initialSection = 'dashboard' }: { initialSe
         body: JSON.stringify({ status, reason }),
       });
       await load('users', search);
-    } catch (e) {
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بتعديل حالة المستخدم (صلاحيات غير كافية)');
+        return;
+      }
       setError(e instanceof Error ? e.message : 'تعذر تنفيذ العملية');
     }
   }
+
   async function markRead(id: string) {
-    await api(`/admin/notifications/${id}/read`, { method: 'POST' });
-    await load('notifications');
+    try {
+      await api(`/admin/notifications/${id}/read`, { method: 'POST' });
+      await load('notifications');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تحديث التنبيه');
+    }
   }
+
+  async function handleOrderAction(
+    id: string,
+    action: 'approve' | 'reject' | 'complete' | 'cancel',
+    providedReason?: string,
+  ) {
+    if (actionLoadingId) return;
+
+    let reason = providedReason;
+    if (action === 'reject' || action === 'cancel') {
+      if (reason === undefined) {
+        const promptMsg =
+          action === 'reject'
+            ? 'يرجى إدخال سبب الرفض (إلزامي):'
+            : 'يرجى إدخال سبب الإلغاء (إلزامي):';
+        const input =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt(promptMsg)
+            : null;
+        if (!input || !input.trim()) {
+          setError(
+            action === 'reject'
+              ? 'سبب الرفض إلزامي لإتمام العملية'
+              : 'سبب الإلغاء إلزامي لإتمام العملية',
+          );
+          return;
+        }
+        reason = input.trim();
+      } else if (!reason.trim()) {
+        setError(
+          action === 'reject'
+            ? 'سبب الرفض إلزامي لإتمام العملية'
+            : 'سبب الإلغاء إلزامي لإتمام العملية',
+        );
+        return;
+      }
+    }
+
+    setActionLoadingId(id);
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      const res = await executeOrderLifecycleAction(id, action, reason, api);
+      setSuccessMessage(res.message);
+      await load('orders');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بتنفيذ هذا الإجراء (صلاحيات غير كافية)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تنفيذ الإجراء على الطلب');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleWithdrawalAction(
+    id: string,
+    action: 'approve' | 'reject' | 'confirm-transfer',
+    providedPayload?: { reason?: string; transferReference?: string },
+  ) {
+    if (actionLoadingId) return;
+
+    let payload = providedPayload;
+
+    if (action === 'reject') {
+      if (!payload?.reason) {
+        const input =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt('يرجى إدخال سبب رفض السحب (إلزامي):')
+            : null;
+        if (!input || !input.trim()) {
+          setError('سبب الرفض إلزامي لإتمام العملية');
+          return;
+        }
+        payload = { ...payload, reason: input.trim() };
+      } else if (!payload.reason.trim()) {
+        setError('سبب الرفض إلزامي لإتمام العملية');
+        return;
+      }
+    }
+
+    if (action === 'confirm-transfer') {
+      if (payload?.transferReference === undefined) {
+        const input =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt(
+                'أدخل مرجع/رقم إشعار التحويل البنكي (اختياري، اضغط موافق للإرسال أو إلغاء للتراجع):',
+              )
+            : null;
+        if (input === null) {
+          return;
+        }
+        payload = { ...payload, transferReference: input.trim() };
+      }
+    }
+
+    setActionLoadingId(id);
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      const res = await executeWithdrawalLifecycleAction(id, action, payload, api);
+      setSuccessMessage(res.message);
+      await load('withdrawals');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بتنفيذ هذا الإجراء (يتطلب دور موظف مالي أو مدير)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تنفيذ الإجراء على السحب');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleProductAction(
+    id: string,
+    action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status',
+    productRecord?: any,
+  ) {
+    if (actionLoadingId) return;
+
+    setActionLoadingId(id);
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      if (action === 'edit') {
+        const newName =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt('تعديل اسم المنتج:', productRecord?.name ?? '')
+            : null;
+        if (newName === null) {
+          setActionLoadingId(null);
+          return;
+        }
+        if (!newName.trim()) {
+          setError('اسم المنتج إلزامي');
+          setActionLoadingId(null);
+          return;
+        }
+        const newDesc =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt('تعديل الوصف:', productRecord?.description ?? '')
+            : null;
+        const res = await updateProductAction(
+          id,
+          {
+            name: newName.trim(),
+            description: newDesc !== null ? newDesc.trim() || undefined : undefined,
+          },
+          api,
+        );
+        setSuccessMessage(res.message);
+      } else if (action === 'price') {
+        const currentAmount = productRecord?.currentPrice?.amount ?? '';
+        const input =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt('أدخل السعر الجديد بالريال اليمني (YER):', currentAmount)
+            : null;
+        if (input === null) {
+          setActionLoadingId(null);
+          return;
+        }
+        const res = await updateProductPriceAction(id, input, api);
+        setSuccessMessage(res.message);
+      } else if (action === 'toggle-availability') {
+        const res = await toggleProductAvailabilityAction(
+          id,
+          productRecord?.availabilityStatus ?? 'available',
+          api,
+        );
+        setSuccessMessage(res.message);
+      } else if (action === 'toggle-status') {
+        const res = await toggleProductStatusAction(
+          id,
+          productRecord?.status ?? 'active',
+          api,
+        );
+        setSuccessMessage(res.message);
+      }
+      await load('products');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بتعديل المنتجات (يتطلب دور مدير المنتجات أو مدير النظام)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تنفيذ الإجراء على المنتج');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleCreateProduct(dto: {
+    name: string;
+    description?: string | undefined;
+    availabilityStatus: 'available' | 'unavailable';
+    price?: string | undefined;
+  }) {
+    if (actionLoadingId) return;
+
+    setActionLoadingId('create-product');
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      const res = await createProductAction(dto, api);
+      setSuccessMessage(res.message);
+      setShowCreateProduct(false);
+      await load('products');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بإنشاء المنتجات (يتطلب دور مدير المنتجات أو مدير النظام)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر إنشاء المنتج');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleCreateAdjustment(dto: {
+    userId: string;
+    amount: string;
+    direction: 'CREDIT' | 'DEBIT';
+    reason: string;
+  }) {
+    if (actionLoadingId) return;
+
+    setActionLoadingId('create-adjustment');
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      const res = await executeCreateAdjustment(dto, api);
+      setSuccessMessage(res.message);
+      setShowCreateAdjustment(false);
+      await load('ledger-adjustments');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك بإنشاء تسوية أستاذ عام (يتطلب دور مالك النظام)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر إنشاء التسوية');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleApproveAdjustment(id: string, creatorId?: string) {
+    if (actionLoadingId) return;
+
+    if (currentUser?.id && creatorId && currentUser.id === creatorId) {
+      setError('لا يمكن لمنشئ التسوية اعتمادها بنفسه (يتطلب رقابة ثنائية)');
+      return;
+    }
+
+    setActionLoadingId(id);
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      const res = await executeApproveAdjustment(id, currentUser?.id, creatorId, api);
+      setSuccessMessage(res.message);
+      await load('ledger-adjustments');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك باعتماد التسوية (يتطلب دور مالك النظام)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر اعتماد التسوية');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleLogout() {
+    try {
+      await logoutAdmin();
+    } finally {
+      setCurrentUser(null);
+      setAuthStatus('unauthenticated');
+      if (typeof window !== 'undefined') {
+        window.location.href = '/login';
+      }
+    }
+  }
+
+  if (authStatus === 'checking') {
+    return (
+      <main className="admin-shell" dir="rtl">
+        <div className="state" style={{ margin: 'auto' }}>
+          جارٍ التحقق من الجلسة والصلاحيات…
+        </div>
+      </main>
+    );
+  }
+
+  if (authStatus === 'unauthenticated') {
+    return (
+      <main className="admin-shell" dir="rtl">
+        <div className="workspace" style={{ margin: 'auto', maxWidth: 520, padding: 32 }}>
+          <div className="alert error">
+            <strong>تنبيه:</strong> انتهت الجلسة أو يجب تسجيل الدخول للمتابعة.
+          </div>
+          <a
+            href="/login"
+            className="toolbar button"
+            style={{
+              display: 'inline-block',
+              textAlign: 'center',
+              textDecoration: 'none',
+              padding: '12px 24px',
+              marginTop: 12,
+              background: '#1b9b89',
+              color: '#fff',
+              borderRadius: 10,
+              fontWeight: 700,
+            }}
+          >
+            الانتقال إلى صفحة تسجيل الدخول
+          </a>
+        </div>
+      </main>
+    );
+  }
+
+  if (authStatus === 'forbidden') {
+    return (
+      <main className="admin-shell" dir="rtl">
+        <div className="workspace" style={{ margin: 'auto', maxWidth: 560, padding: 32 }}>
+          <div className="panel" style={{ padding: 28 }}>
+            <div className="alert error" role="alert">
+              <strong>403 — غير مصرح:</strong> الحساب الحالي لا يملك صلاحيات إدارية للوصول إلى لوحة التحكم.
+            </div>
+            <p style={{ color: '#4b5563', lineHeight: 1.8 }}>
+              المستخدم الحالي: <strong dir="ltr">{currentUser?.phoneNumberE164 ?? 'غير محدد'}</strong>
+              <br />
+              الأدوار المسجلة: <strong>{formatRoleLabels(currentUser?.roles)}</strong>
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="logout-btn"
+              style={{ marginTop: 16, padding: '10px 18px' }}
+            >
+              تسجيل الخروج والتبديل لحساب إداري
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="admin-shell">
       <aside className="sidebar">
@@ -115,10 +626,67 @@ export default function AdminPanel({ initialSection = 'dashboard' }: { initialSe
             <span className="kicker">لوحة تحكم الإدارة</span>
             <h1>{sections.find((x) => x.id === section)?.label}</h1>
           </div>
-          <span className="status-pill">● اتصال API</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+            <span className="status-pill">● اتصال API</span>
+            {currentUser && (
+              <div className="user-badge">
+                <div className="user-meta">
+                  <span className="user-phone">{currentUser.phoneNumberE164}</span>
+                  <span className="user-role">{formatRoleLabels(currentUser.roles)}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  className="logout-btn"
+                  title="تسجيل الخروج من لوحة الإدارة"
+                >
+                  تسجيل الخروج
+                </button>
+              </div>
+            )}
+          </div>
         </header>
         <div className="content">
-          {error && <div className="alert error">{error}</div>}
+          {error && <div className="alert error" role="alert">{error}</div>}
+          {successMessage && <div className="alert success" role="status">{successMessage}</div>}
+          {section === 'products' && hasProductRole(currentUser?.roles) && (
+            <div className="toolbar" style={{ marginBottom: 16 }}>
+              <button
+                type="button"
+                onClick={() => setShowCreateProduct((prev) => !prev)}
+                className="order-btn order-btn-approve"
+                style={{ padding: '10px 18px', fontSize: '0.9rem' }}
+              >
+                {showCreateProduct ? 'إلغاء الإضافة' : 'إضافة منتج جديد +'}
+              </button>
+            </div>
+          )}
+          {section === 'products' && showCreateProduct && (
+            <CreateProductForm
+              disabled={actionLoadingId === 'create-product'}
+              onSubmit={(dto) => void handleCreateProduct(dto)}
+              onCancel={() => setShowCreateProduct(false)}
+            />
+          )}
+          {section === 'ledger-adjustments' && hasAdjustmentMutateRole(currentUser?.roles) && (
+            <div className="toolbar" style={{ marginBottom: 16 }}>
+              <button
+                type="button"
+                onClick={() => setShowCreateAdjustment((prev) => !prev)}
+                className="order-btn order-btn-approve"
+                style={{ padding: '10px 18px', fontSize: '0.9rem' }}
+              >
+                {showCreateAdjustment ? 'إلغاء الإضافة' : 'إنشاء تسوية أستاذ عام +'}
+              </button>
+            </div>
+          )}
+          {section === 'ledger-adjustments' && showCreateAdjustment && (
+            <CreateAdjustmentForm
+              disabled={actionLoadingId === 'create-adjustment'}
+              onSubmit={(dto) => void handleCreateAdjustment(dto)}
+              onCancel={() => setShowCreateAdjustment(false)}
+            />
+          )}
           {section === 'users' && (
             <div className="toolbar">
               <input
@@ -135,8 +703,15 @@ export default function AdminPanel({ initialSection = 'dashboard' }: { initialSe
             <RenderSection
               section={section}
               data={data}
+              currentUser={currentUser}
               onUserStatus={updateUser}
               onRead={markRead}
+              onOrderAction={handleOrderAction}
+              onWithdrawalAction={handleWithdrawalAction}
+              onProductAction={handleProductAction}
+              onAdjustmentApprove={handleApproveAdjustment}
+              canManageProducts={hasProductRole(currentUser?.roles)}
+              actionLoadingId={actionLoadingId}
             />
           )}
         </div>
@@ -145,16 +720,30 @@ export default function AdminPanel({ initialSection = 'dashboard' }: { initialSe
   );
 }
 
-function RenderSection({
+export function RenderSection({
   section,
   data,
+  currentUser,
   onUserStatus,
   onRead,
+  onOrderAction,
+  onWithdrawalAction,
+  onProductAction,
+  onAdjustmentApprove,
+  canManageProducts = false,
+  actionLoadingId,
 }: {
   section: Section;
   data: any;
+  currentUser?: CurrentUser | null | undefined;
   onUserStatus: (id: string, status: 'active' | 'suspended') => void;
   onRead: (id: string) => void;
+  onOrderAction?: ((id: string, action: 'approve' | 'reject' | 'complete' | 'cancel') => void) | undefined;
+  onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer') => void) | undefined;
+  onProductAction?: ((id: string, action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status', row?: any) => void) | undefined;
+  onAdjustmentApprove?: ((id: string, creatorId?: string | undefined) => void) | undefined;
+  canManageProducts?: boolean | undefined;
+  actionLoadingId?: string | null | undefined;
 }) {
   if (!data) return <div className="state">لا توجد بيانات بعد.</div>;
   const pagedRows: any[] = Array.isArray(data) ? data : (data.items ?? []);
@@ -224,12 +813,99 @@ function RenderSection({
         />
       </Panel>
     );
+  if (section === 'orders')
+    return (
+      <Panel title={sectionsLabel(section)}>
+        <Table
+          rows={pagedRows}
+          columns={['orderNumber', 'customerPhoneSnapshot', 'status', 'totalAmount', 'createdAt']}
+          action={(row: any) => (
+            <OrderActionButtons
+              order={row}
+              disabled={actionLoadingId === row.id}
+              onAction={(action) => onOrderAction?.(row.id, action)}
+            />
+          )}
+        />
+      </Panel>
+    );
+  if (section === 'withdrawals')
+    return (
+      <Panel title={sectionsLabel(section)}>
+        <Table
+          rows={pagedRows}
+          columns={['withdrawalNumber', 'phoneNumber', 'amount', 'method', 'status', 'requestedAt']}
+          action={(row: any) => (
+            <WithdrawalActionButtons
+              withdrawal={row}
+              disabled={actionLoadingId === row.id}
+              onAction={(action) => onWithdrawalAction?.(row.id, action)}
+            />
+          )}
+        />
+      </Panel>
+    );
+  if (section === 'products')
+    return (
+      <Panel title={sectionsLabel(section)}>
+        <Table
+          rows={pagedRows}
+          columns={['name', 'price', 'status', 'availabilityStatus', 'createdAt']}
+          action={
+            canManageProducts
+              ? (row: any) => (
+                  <ProductActionButtons
+                    product={row}
+                    disabled={actionLoadingId === row.id}
+                    canManage={canManageProducts}
+                    onEdit={() => onProductAction?.(row.id, 'edit', row)}
+                    onPrice={() => onProductAction?.(row.id, 'price', row)}
+                    onToggleAvailability={() =>
+                      onProductAction?.(row.id, 'toggle-availability', row)
+                    }
+                    onToggleStatus={() => onProductAction?.(row.id, 'toggle-status', row)}
+                  />
+                )
+              : undefined
+          }
+        />
+      </Panel>
+    );
   if (section === 'wallets')
     return (
       <Panel title="الأرصدة المسقطة من Ledger">
         <Table
           rows={pagedRows}
           columns={['phone_number_e164', 'available_balance', 'currency', 'updated_at']}
+        />
+      </Panel>
+    );
+  if (section === 'ledger-adjustments')
+    return (
+      <Panel title={sectionsLabel(section)}>
+        <Table
+          rows={pagedRows}
+          columns={[
+            'id',
+            'user_phone',
+            'amount',
+            'direction',
+            'reason',
+            'status',
+            'creator_phone',
+            'created_at',
+            'approver_phone',
+            'approved_at',
+          ]}
+          action={(row: any) => (
+            <AdjustmentActionButtons
+              adjustment={row}
+              currentUserId={currentUser?.id}
+              userRoles={currentUser?.roles}
+              disabled={actionLoadingId === row.id}
+              onApprove={() => onAdjustmentApprove?.(row.id, row.created_by)}
+            />
+          )}
         />
       </Panel>
     );
@@ -243,20 +919,770 @@ function RenderSection({
       </Panel>
     );
   const rows = pagedRows;
-  const columns =
-    section === 'products'
-      ? ['name', 'status', 'availability_status', 'created_at']
-      : section === 'orders'
-        ? ['order_number', 'phone_number_e164', 'status', 'total_amount', 'created_at']
-        : section === 'commissions'
-          ? ['beneficiary_phone', 'source_phone', 'level', 'rate', 'amount', 'status']
-          : ['withdrawal_number', 'phone_number_e164', 'amount', 'method', 'status', 'created_at'];
+  const columns = ['beneficiary_phone', 'source_phone', 'level', 'rate', 'commission_amount', 'status'];
   return (
     <Panel title={sectionsLabel(section)}>
       <Table rows={rows} columns={columns} />
     </Panel>
   );
 }
+
+export function OrderActionButtons({
+  order,
+  disabled = false,
+  onAction,
+}: {
+  order: any;
+  disabled?: boolean;
+  onAction?: (action: 'approve' | 'reject' | 'complete' | 'cancel') => void;
+}) {
+  const status = String(order?.status || '').toUpperCase();
+
+  if (status === 'PENDING') {
+    return (
+      <div className="order-actions">
+        <button
+          type="button"
+          className="order-btn order-btn-approve"
+          disabled={disabled}
+          onClick={() => onAction?.('approve')}
+          title="قبول الطلب"
+        >
+          {disabled ? 'جارٍ…' : 'قبول'}
+        </button>
+        <button
+          type="button"
+          className="order-btn order-btn-reject"
+          disabled={disabled}
+          onClick={() => onAction?.('reject')}
+          title="رفض الطلب"
+        >
+          {disabled ? 'جارٍ…' : 'رفض'}
+        </button>
+        <button
+          type="button"
+          className="order-btn order-btn-cancel"
+          disabled={disabled}
+          onClick={() => onAction?.('cancel')}
+          title="إلغاء الطلب"
+        >
+          {disabled ? 'جارٍ…' : 'إلغاء'}
+        </button>
+      </div>
+    );
+  }
+
+  if (status === 'APPROVED') {
+    return (
+      <div className="order-actions">
+        <button
+          type="button"
+          className="order-btn order-btn-complete"
+          disabled={disabled}
+          onClick={() => onAction?.('complete')}
+          title="إكمال الطلب"
+        >
+          {disabled ? 'جارٍ…' : 'إكمال الطلب'}
+        </button>
+        <button
+          type="button"
+          className="order-btn order-btn-cancel"
+          disabled={disabled}
+          onClick={() => onAction?.('cancel')}
+          title="إلغاء الطلب"
+        >
+          {disabled ? 'جارٍ…' : 'إلغاء'}
+        </button>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+export async function executeOrderLifecycleAction(
+  orderId: string,
+  action: 'approve' | 'reject' | 'complete' | 'cancel',
+  reason?: string,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; message: string }> {
+  if (action === 'reject' || action === 'cancel') {
+    if (!reason || !reason.trim()) {
+      throw new Error(action === 'reject' ? 'سبب الرفض إلزامي' : 'سبب الإلغاء إلزامي');
+    }
+  }
+
+  const endpoint = `/admin/orders/${orderId}/${action}`;
+  const init: RequestInit = {
+    method: 'POST',
+  };
+
+  if (action === 'reject' || action === 'cancel') {
+    init.body = JSON.stringify({ reason: reason!.trim() });
+  }
+
+  await fetcher(endpoint, init);
+
+  const messages: Record<string, string> = {
+    approve: 'تم قبول الطلب بنجاح',
+    reject: 'تم رفض الطلب بنجاح',
+    complete: 'تم إكمال الطلب بنجاح',
+    cancel: 'تم إلغاء الطلب بنجاح',
+  };
+
+  return { success: true, message: messages[action] ?? 'تم تنفيذ العملية بنجاح' };
+}
+
+export function WithdrawalActionButtons({
+  withdrawal,
+  disabled = false,
+  onAction,
+}: {
+  withdrawal: any;
+  disabled?: boolean;
+  onAction?: (action: 'approve' | 'reject' | 'confirm-transfer') => void;
+}) {
+  const status = String(withdrawal?.status || '').toUpperCase();
+
+  if (status === 'PENDING') {
+    return (
+      <div className="order-actions">
+        <button
+          type="button"
+          className="order-btn order-btn-approve"
+          disabled={disabled}
+          onClick={() => onAction?.('approve')}
+          title="اعتماد السحب"
+        >
+          {disabled ? 'جارٍ…' : 'اعتماد السحب'}
+        </button>
+        <button
+          type="button"
+          className="order-btn order-btn-reject"
+          disabled={disabled}
+          onClick={() => onAction?.('reject')}
+          title="رفض السحب"
+        >
+          {disabled ? 'جارٍ…' : 'رفض السحب'}
+        </button>
+      </div>
+    );
+  }
+
+  if (status === 'APPROVED') {
+    return (
+      <div className="order-actions">
+        <button
+          type="button"
+          className="order-btn order-btn-complete"
+          disabled={disabled}
+          onClick={() => onAction?.('confirm-transfer')}
+          title="تأكيد التحويل"
+        >
+          {disabled ? 'جارٍ…' : 'تأكيد التحويل'}
+        </button>
+      </div>
+    );
+  }
+
+  return null;
+}
+
+export async function executeWithdrawalLifecycleAction(
+  withdrawalId: string,
+  action: 'approve' | 'reject' | 'confirm-transfer',
+  payload?: { reason?: string; transferReference?: string },
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; message: string }> {
+  if (action === 'reject') {
+    if (!payload?.reason || !payload.reason.trim()) {
+      throw new Error('سبب الرفض إلزامي');
+    }
+  }
+
+  const endpoint = `/admin/withdrawals/${withdrawalId}/${action}`;
+  const init: RequestInit = {
+    method: 'POST',
+  };
+
+  if (action === 'reject') {
+    init.body = JSON.stringify({ reason: payload!.reason!.trim() });
+  } else if (action === 'confirm-transfer') {
+    const body: Record<string, string> = {};
+    if (payload?.transferReference?.trim()) {
+      body.transferReference = payload.transferReference.trim();
+    }
+    init.body = JSON.stringify(body);
+  }
+
+  await fetcher(endpoint, init);
+
+  const messages: Record<string, string> = {
+    approve: 'تم اعتماد السحب بنجاح',
+    reject: 'تم رفض السحب بنجاح',
+    'confirm-transfer': 'تم تأكيد تحويل السحب بنجاح',
+  };
+
+  return { success: true, message: messages[action] ?? 'تم تنفيذ العملية بنجاح' };
+}
+
+export function CreateProductForm({
+  disabled = false,
+  onSubmit,
+  onCancel,
+}: {
+  disabled?: boolean;
+  onSubmit: (dto: {
+    name: string;
+    description?: string | undefined;
+    availabilityStatus: 'available' | 'unavailable';
+    price?: string | undefined;
+  }) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [availabilityStatus, setAvailabilityStatus] = useState<'available' | 'unavailable'>('available');
+  const [price, setPrice] = useState('');
+
+  return (
+    <div className="panel" style={{ padding: 20, marginBottom: 20, border: '1px solid #36b8a4' }}>
+      <h3 style={{ margin: '0 0 16px', color: '#101b31' }}>إضافة منتج جديد</h3>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSubmit({
+            name,
+            description: description || undefined,
+            availabilityStatus,
+            price: price || undefined,
+          });
+        }}
+        style={{ display: 'grid', gap: 14 }}
+      >
+        <div className="form-group">
+          <label htmlFor="prod-name">اسم المنتج (إلزامي):</label>
+          <input
+            id="prod-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="مثال: عسل سدر دوعني ملكي فاخر"
+            required
+            disabled={disabled}
+          />
+        </div>
+        <div className="form-group">
+          <label htmlFor="prod-desc">الوصف (اختياري):</label>
+          <textarea
+            id="prod-desc"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="تفاصيل المنتج ومميزاته…"
+            disabled={disabled}
+            rows={3}
+            style={{ border: '1px solid #d9e0eb', borderRadius: 10, padding: 10, fontFamily: 'inherit' }}
+          />
+        </div>
+        <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+          <div className="form-group" style={{ flex: 1 }}>
+            <label htmlFor="prod-avail">حالة التوفر:</label>
+            <select
+              id="prod-avail"
+              value={availabilityStatus}
+              onChange={(e) => setAvailabilityStatus(e.target.value as any)}
+              disabled={disabled}
+              style={{ border: '1px solid #d9e0eb', borderRadius: 10, padding: 10, fontFamily: 'inherit' }}
+            >
+              <option value="available">متاح</option>
+              <option value="unavailable">غير متاح</option>
+            </select>
+          </div>
+          <div className="form-group" style={{ flex: 1 }}>
+            <label htmlFor="prod-price">السعر الأولي بالـ YER (اختياري):</label>
+            <input
+              id="prod-price"
+              dir="ltr"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="مثال: 25000"
+              disabled={disabled}
+            />
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+          <button
+            type="submit"
+            className="order-btn order-btn-approve"
+            disabled={disabled}
+            style={{ padding: '10px 20px', fontSize: '0.9rem' }}
+          >
+            {disabled ? 'جارٍ الحفظ…' : 'حفظ المنتج'}
+          </button>
+          <button
+            type="button"
+            className="order-btn order-btn-cancel"
+            disabled={disabled}
+            onClick={onCancel}
+            style={{ padding: '10px 16px', fontSize: '0.9rem' }}
+          >
+            إلغاء
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function ProductActionButtons({
+  product,
+  disabled = false,
+  canManage = false,
+  onEdit,
+  onPrice,
+  onToggleAvailability,
+  onToggleStatus,
+}: {
+  product: any;
+  disabled?: boolean;
+  canManage?: boolean;
+  onEdit?: () => void;
+  onPrice?: () => void;
+  onToggleAvailability?: () => void;
+  onToggleStatus?: () => void;
+}) {
+  if (!canManage) return null;
+
+  const isAvailable = product?.availabilityStatus === 'available';
+  const isActive = product?.status === 'active';
+
+  return (
+    <div className="order-actions">
+      <button
+        type="button"
+        className="order-btn order-btn-complete"
+        disabled={disabled}
+        onClick={onEdit}
+        title="تعديل بيانات المنتج"
+      >
+        {disabled ? 'جارٍ…' : 'تعديل'}
+      </button>
+      <button
+        type="button"
+        className="order-btn order-btn-approve"
+        disabled={disabled}
+        onClick={onPrice}
+        title="تعديل السعر"
+      >
+        {disabled ? 'جارٍ…' : 'تعديل السعر'}
+      </button>
+      <button
+        type="button"
+        className={isAvailable ? 'order-btn order-btn-reject' : 'order-btn order-btn-approve'}
+        disabled={disabled}
+        onClick={onToggleAvailability}
+        title="تبديل التوفر"
+      >
+        {disabled ? 'جارٍ…' : isAvailable ? 'تعطيل التوفر' : 'إتاحة المنتج'}
+      </button>
+      <button
+        type="button"
+        className={isActive ? 'order-btn order-btn-cancel' : 'order-btn order-btn-approve'}
+        disabled={disabled}
+        onClick={onToggleStatus}
+        title="تبديل الحالة"
+      >
+        {disabled ? 'جارٍ…' : isActive ? 'إيقاف مؤقت' : 'تنشيط'}
+      </button>
+    </div>
+  );
+}
+
+export async function createProductAction(
+  dto: {
+    name: string;
+    description?: string | undefined;
+    availabilityStatus?: 'available' | 'unavailable' | undefined;
+    price?: string | undefined;
+  },
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; product: any; message: string }> {
+  const name = dto.name?.trim();
+  if (!name) {
+    throw new Error('اسم المنتج إلزامي');
+  }
+  if (name.length > 160) {
+    throw new Error('اسم المنتج يجب ألا يتجاوز 160 حرفًا');
+  }
+
+  const payload: Record<string, any> = {
+    name,
+    availabilityStatus: dto.availabilityStatus ?? 'unavailable',
+  };
+  if (dto.description?.trim()) {
+    payload.description = dto.description.trim();
+  }
+
+  const product = await fetcher('/admin/products', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+  if (dto.price && dto.price.trim()) {
+    const amount = dto.price.trim();
+    if (!/^(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,2})?$/.test(amount)) {
+      throw new Error('صيغة السعر غير صحيحة، يجب أن يكون رقمًا موجبًا');
+    }
+    await fetcher(`/admin/products/${product.id}/prices`, {
+      method: 'POST',
+      body: JSON.stringify({ amount, currency: 'YER' }),
+    });
+  }
+
+  return { success: true, product, message: 'تم إنشاء المنتج بنجاح' };
+}
+
+export async function updateProductAction(
+  productId: string,
+  dto: {
+    name?: string | undefined;
+    description?: string | undefined;
+    availabilityStatus?: 'available' | 'unavailable' | undefined;
+    status?: 'active' | 'paused' | 'archived' | undefined;
+  },
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; product: any; message: string }> {
+  const payload: Record<string, any> = {};
+
+  if (dto.name !== undefined) {
+    const name = dto.name.trim();
+    if (!name) throw new Error('اسم المنتج إلزامي');
+    if (name.length > 160) throw new Error('اسم المنتج يجب ألا يتجاوز 160 حرفًا');
+    payload.name = name;
+  }
+  if (dto.description !== undefined) {
+    payload.description = dto.description.trim() || undefined;
+  }
+  if (dto.availabilityStatus !== undefined) {
+    payload.availabilityStatus = dto.availabilityStatus;
+  }
+  if (dto.status !== undefined) {
+    payload.status = dto.status;
+  }
+
+  const product = await fetcher(`/admin/products/${productId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+
+  return { success: true, product, message: 'تم تحديث بيانات المنتج بنجاح' };
+}
+
+export async function updateProductPriceAction(
+  productId: string,
+  amount: string,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; price: any; message: string }> {
+  const trimmed = amount?.trim();
+  if (!trimmed || !/^(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,2})?$/.test(trimmed)) {
+    throw new Error('صيغة السعر غير صحيحة، يجب أن يكون رقمًا موجبًا');
+  }
+
+  const price = await fetcher(`/admin/products/${productId}/prices`, {
+    method: 'POST',
+    body: JSON.stringify({ amount: trimmed, currency: 'YER' }),
+  });
+
+  return { success: true, price, message: 'تم تحديث سعر المنتج بنجاح' };
+}
+
+export async function toggleProductAvailabilityAction(
+  productId: string,
+  currentAvailability: 'available' | 'unavailable',
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; message: string }> {
+  const next = currentAvailability === 'available' ? 'unavailable' : 'available';
+  await fetcher(`/admin/products/${productId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ availabilityStatus: next }),
+  });
+  return {
+    success: true,
+    message: next === 'available' ? 'تم تعيين المنتج كمتاح' : 'تم تعيين المنتج كغير متاح',
+  };
+}
+
+export async function toggleProductStatusAction(
+  productId: string,
+  currentStatus: 'active' | 'paused' | 'archived',
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; message: string }> {
+  const next = currentStatus === 'active' ? 'paused' : 'active';
+  await fetcher(`/admin/products/${productId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: next }),
+  });
+  return {
+    success: true,
+    message: next === 'active' ? 'تم تنشيط المنتج بنجاح' : 'تم إيقاف المنتج مؤقتًا',
+  };
+}
+
+export function AdjustmentActionButtons({
+  adjustment,
+  currentUserId,
+  userRoles,
+  disabled = false,
+  onApprove,
+}: {
+  adjustment: any;
+  currentUserId?: string | undefined;
+  userRoles?: string[] | undefined;
+  disabled?: boolean | undefined;
+  onApprove?: ((id: string) => void) | undefined;
+}) {
+  const status = String(adjustment?.status || '').toUpperCase();
+  const canMutate = hasAdjustmentMutateRole(userRoles);
+
+  if (status !== 'PENDING') {
+    return null;
+  }
+
+  if (!canMutate) {
+    return null;
+  }
+
+  const isCreator = Boolean(currentUserId && adjustment?.created_by === currentUserId);
+
+  if (isCreator) {
+    return (
+      <span
+        className="dual-control-badge text-muted"
+        title="لا يمكن لمنشئ التسوية اعتمادها بنفسه (يتطلب رقابة ثنائية)"
+        style={{ fontSize: '0.82rem', color: '#8898aa', fontStyle: 'italic' }}
+      >
+        غير مصرح للمنشئ (رقابة ثنائية)
+      </span>
+    );
+  }
+
+  return (
+    <div className="order-actions">
+      <button
+        type="button"
+        className="order-btn order-btn-approve"
+        disabled={disabled}
+        onClick={() => onApprove?.(adjustment.id)}
+        title="اعتماد التسوية وتطبيقها على الأستاذ العام"
+      >
+        {disabled ? 'جارٍ…' : 'اعتماد التسوية'}
+      </button>
+    </div>
+  );
+}
+
+export function CreateAdjustmentForm({
+  disabled = false,
+  onSubmit,
+  onCancel,
+}: {
+  disabled?: boolean | undefined;
+  onSubmit: (dto: {
+    userId: string;
+    amount: string;
+    direction: 'CREDIT' | 'DEBIT';
+    reason: string;
+  }) => void;
+  onCancel: () => void;
+}) {
+  const [userId, setUserId] = useState('');
+  const [amount, setAmount] = useState('');
+  const [direction, setDirection] = useState<'CREDIT' | 'DEBIT'>('CREDIT');
+  const [reason, setReason] = useState('');
+  const [clientError, setClientError] = useState('');
+
+  return (
+    <div className="panel" style={{ padding: 20, marginBottom: 20, border: '1px solid #36b8a4' }}>
+      <h3 style={{ margin: '0 0 16px', color: '#101b31' }}>إنشاء تسوية أستاذ عام جديدة (Ledger Adjustment)</h3>
+      {clientError && (
+        <div className="alert error" role="alert" style={{ marginBottom: 14 }}>
+          {clientError}
+        </div>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setClientError('');
+          const trimmedUserId = userId.trim();
+          const trimmedAmount = amount.trim();
+          const trimmedReason = reason.trim();
+
+          if (!trimmedUserId) {
+            setClientError('معرف المستخدم (UUID) إلزامي');
+            return;
+          }
+          const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          if (!uuidRegex.test(trimmedUserId)) {
+            setClientError('صيغة معرف المستخدم غير صالحة، يجب أن يكون بصيغة UUID');
+            return;
+          }
+
+          if (!trimmedAmount || !/^\d+(?:\.\d{1,2})?$/.test(trimmedAmount) || Number(trimmedAmount) <= 0) {
+            setClientError('المبلغ يجب أن يكون قيمة رقمية موجبة صحيحة أو بحد أقصى خانتين عشريتين (مثال: 1000 أو 1000.50)');
+            return;
+          }
+
+          if (direction !== 'CREDIT' && direction !== 'DEBIT') {
+            setClientError('اتجاه التسوية يجب أن يكون إيداع (CREDIT) أو خصم (DEBIT)');
+            return;
+          }
+
+          if (!trimmedReason || trimmedReason.length < 10) {
+            setClientError('سبب التسوية إلزامي ويجب ألا يقل عن 10 أحرف');
+            return;
+          }
+
+          onSubmit({
+            userId: trimmedUserId,
+            amount: trimmedAmount,
+            direction,
+            reason: trimmedReason,
+          });
+        }}
+        style={{ display: 'grid', gap: 14 }}
+      >
+        <div className="form-group">
+          <label htmlFor="adj-user-id">معرّف المستخدم / المحفظة (User UUID):</label>
+          <input
+            id="adj-user-id"
+            dir="ltr"
+            value={userId}
+            onChange={(e) => setUserId(e.target.value)}
+            placeholder="مثال: 12345678-1234-1234-1234-123456789abc"
+            required
+            disabled={disabled}
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
+          <div className="form-group" style={{ flex: 1 }}>
+            <label htmlFor="adj-amount">المبلغ بالريال اليمني (YER):</label>
+            <input
+              id="adj-amount"
+              dir="ltr"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="مثال: 5000 أو 5000.00"
+              required
+              disabled={disabled}
+            />
+          </div>
+          <div className="form-group" style={{ flex: 1 }}>
+            <label htmlFor="adj-direction">الاتجاه المالي (CREDIT / DEBIT):</label>
+            <select
+              id="adj-direction"
+              value={direction}
+              onChange={(e) => setDirection(e.target.value as any)}
+              disabled={disabled}
+              style={{ border: '1px solid #d9e0eb', borderRadius: 10, padding: 10, fontFamily: 'inherit' }}
+            >
+              <option value="CREDIT">إيداع / إضافة رصيد (CREDIT)</option>
+              <option value="DEBIT">خصم رصيد (DEBIT)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="form-group">
+          <label htmlFor="adj-reason">سبب التسوية الإلزامي (10 أحرف على الأقل):</label>
+          <textarea
+            id="adj-reason"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="يرجى كتابة سبب مالي وإداري مفصل للتسوية (10 أحرف كحد أدنى)…"
+            disabled={disabled}
+            rows={3}
+            required
+            style={{ border: '1px solid #d9e0eb', borderRadius: 10, padding: 10, fontFamily: 'inherit' }}
+          />
+        </div>
+
+        <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+          <button
+            type="submit"
+            className="order-btn order-btn-approve"
+            disabled={disabled}
+            style={{ padding: '10px 20px', fontSize: '0.9rem' }}
+          >
+            {disabled ? 'جارٍ الحفظ…' : 'حفظ طلب التسوية'}
+          </button>
+          <button
+            type="button"
+            className="order-btn order-btn-cancel"
+            disabled={disabled}
+            onClick={onCancel}
+            style={{ padding: '10px 16px', fontSize: '0.9rem' }}
+          >
+            إلغاء
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export async function executeCreateAdjustment(
+  payload: { userId: string; amount: string; direction: 'CREDIT' | 'DEBIT'; reason: string },
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; id: string; message: string }> {
+  const trimmedUserId = payload.userId.trim();
+  const trimmedAmount = payload.amount.trim();
+  const trimmedReason = payload.reason.trim();
+
+  if (!trimmedUserId) {
+    throw new Error('معرف المستخدم إلزامي');
+  }
+  if (!trimmedAmount || !/^\d+(?:\.\d{1,2})?$/.test(trimmedAmount) || Number(trimmedAmount) <= 0) {
+    throw new Error('المبلغ يجب أن يكون قيمة رقمية موجبة صالحة');
+  }
+  if (!['CREDIT', 'DEBIT'].includes(payload.direction)) {
+    throw new Error('اتجاه التسوية يجب أن يكون CREDIT أو DEBIT');
+  }
+  if (!trimmedReason || trimmedReason.length < 10) {
+    throw new Error('سبب التسوية إلزامي ويجب ألا يقل عن 10 أحرف');
+  }
+
+  const body = {
+    userId: trimmedUserId,
+    amount: trimmedAmount,
+    direction: payload.direction,
+    reason: trimmedReason,
+  };
+
+  const res = await fetcher('/admin/ledger-adjustments', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+  return {
+    success: true,
+    id: res?.id,
+    message: 'تم إنشاء طلب التسوية بنجاح، بانتظار الاعتماد الرقابي (Dual-Control)',
+  };
+}
+
+export async function executeApproveAdjustment(
+  adjustmentId: string,
+  currentUserId?: string | undefined,
+  adjustmentCreatorId?: string | undefined,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; message: string }> {
+  if (currentUserId && adjustmentCreatorId && currentUserId === adjustmentCreatorId) {
+    throw new Error('لا يمكن لمنشئ التسوية اعتمادها بنفسه (يتطلب رقابة ثنائية)');
+  }
+  const endpoint = `/admin/ledger-adjustments/${adjustmentId}/approve`;
+  await fetcher(endpoint, { method: 'POST' });
+  return { success: true, message: 'تم اعتماد وتطبيق التسوية بنجاح على الأستاذ العام' };
+}
+
 function sectionsLabel(section: Section) {
   return (
     (
@@ -265,6 +1691,7 @@ function sectionsLabel(section: Section) {
         orders: 'قائمة الطلبات',
         commissions: 'مراجعة العمولات',
         withdrawals: 'طلبات السحب',
+        'ledger-adjustments': 'تسويات الأستاذ العام',
       } as Record<string, string>
     )[section] ?? section
   );
@@ -287,7 +1714,7 @@ function Table({
 }: {
   rows: any[];
   columns: string[];
-  action?: (row: any) => React.ReactNode;
+  action?: ((row: any) => React.ReactNode) | undefined;
 }) {
   if (!rows.length) return <div className="empty">لا توجد سجلات مطابقة.</div>;
   return (
@@ -306,7 +1733,7 @@ function Table({
             <tr key={row.id ?? index}>
               {columns.map((c) => (
                 <td key={c}>
-                  {typeof row[c] === 'object' ? JSON.stringify(row[c]) : String(row[c] ?? '—')}
+                  {getCellValue(row, c)}
                 </td>
               ))}
               {action && <td>{action(row)}</td>}
@@ -317,31 +1744,94 @@ function Table({
     </div>
   );
 }
-function columnLabel(value: string) {
+export function getCellValue(row: any, column: string): string {
+  if (column === 'price') {
+    if (row.currentPrice?.amount) return `${row.currentPrice.amount} ${row.currentPrice.currency ?? 'YER'}`;
+    if (row.amount) return `${row.amount} YER`;
+    return '—';
+  }
+  const direct = row[column];
+  if (direct !== undefined && direct !== null) {
+    if (typeof direct === 'object') return JSON.stringify(direct);
+    return String(direct);
+  }
+  const fallbacks: Record<string, string[]> = {
+    phoneNumber: ['phone_number_e164', 'customerPhoneSnapshot'],
+    customerPhoneSnapshot: ['phone_number_e164', 'phoneNumber'],
+    commission_amount: ['amount'],
+    amount: ['commission_amount'],
+    orderNumber: ['order_number'],
+    withdrawalNumber: ['withdrawal_number'],
+    availabilityStatus: ['availability_status'],
+    createdAt: ['created_at', 'requestedAt'],
+    requestedAt: ['created_at', 'createdAt'],
+    totalAmount: ['total_amount'],
+    user_phone: ['userId', 'user_id'],
+    creator_phone: ['created_by', 'createdBy'],
+    approver_phone: ['approved_by', 'approvedBy'],
+    approvedAt: ['approved_at'],
+    approved_at: ['approvedAt'],
+  };
+  for (const alt of fallbacks[column] ?? []) {
+    const val = row[alt];
+    if (val !== undefined && val !== null) {
+      if (typeof val === 'object') return JSON.stringify(val);
+      return String(val);
+    }
+  }
+  return '—';
+}
+export function columnLabel(value: string) {
   return (
     (
       {
         phone_number_e164: 'الهاتف',
+        customerPhoneSnapshot: 'الهاتف',
+        phoneNumber: 'الهاتف',
         status: 'الحالة',
         referral_code: 'كود الإحالة',
         sponsor_referral_code: 'Sponsor',
         referral_count: 'الإحالات',
         created_at: 'التاريخ',
+        createdAt: 'التاريخ',
+        requestedAt: 'التاريخ',
+        updated_at: 'تاريخ التحديث',
         action: 'الحدث',
         entity_type: 'الهدف',
         title: 'العنوان',
         is_read: 'مقروء',
         name: 'الاسم',
+        price: 'السعر',
         availability_status: 'التوفر',
+        availabilityStatus: 'التوفر',
         order_number: 'رقم الطلب',
+        orderNumber: 'رقم الطلب',
         total_amount: 'الإجمالي',
+        totalAmount: 'الإجمالي',
+        available_balance: 'الرصيد المتاح',
+        currency: 'العملة',
         beneficiary_phone: 'المستفيد',
         source_phone: 'المصدر',
         level: 'المستوى',
         rate: 'النسبة',
         amount: 'المبلغ',
+        commission_amount: 'المبلغ',
         withdrawal_number: 'رقم السحب',
+        withdrawalNumber: 'رقم السحب',
         method: 'الطريقة',
+        direction: 'الاتجاه',
+        reason: 'السبب',
+        user_phone: 'المستخدم',
+        creator_phone: 'المنشئ',
+        approver_phone: 'المعتمد',
+        created_by: 'المنشئ',
+        createdBy: 'المنشئ',
+        approved_by: 'المعتمد',
+        approvedBy: 'المعتمد',
+        approved_at: 'تاريخ الاعتماد',
+        approvedAt: 'تاريخ الاعتماد',
+        ledger_entry_id: 'قيد الأستاذ',
+        adjustment_id: 'معرف التسوية',
       } as Record<string, string>
     )[value] ?? value
   );

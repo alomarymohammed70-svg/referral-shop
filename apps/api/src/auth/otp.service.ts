@@ -73,14 +73,14 @@ export class OtpService {
     requestId?: string,
   ): Promise<void> {
     const normalized = this.phoneService.normalize(phoneNumber);
-    await this.database.transaction(async (client) => {
+    const verified = await this.database.transaction(async (client) => {
       const challenge = await this.repository.getActiveOtpForUpdate(client, normalized, purpose);
       if (
         !challenge ||
         new Date(challenge.expires_at) <= new Date() ||
         challenge.attempts >= challenge.max_attempts
       ) {
-        throw new BadRequestException('Invalid or expired OTP');
+        return false;
       }
       await this.repository.incrementOtpAttempts(client, challenge.id);
       const providedHash = Buffer.from(this.hashCode(code), 'hex');
@@ -89,7 +89,7 @@ export class OtpService {
         providedHash.length !== expectedHash.length ||
         !timingSafeEqual(providedHash, expectedHash)
       ) {
-        throw new BadRequestException('Invalid or expired OTP');
+        return false;
       }
       await this.repository.consumeOtp(client, challenge.id);
       await this.repository.insertAudit(
@@ -102,7 +102,9 @@ export class OtpService {
         },
         client,
       );
+      return true;
     });
+    if (!verified) throw new BadRequestException('Invalid or expired OTP');
   }
 
   hashCode(code: string): string {

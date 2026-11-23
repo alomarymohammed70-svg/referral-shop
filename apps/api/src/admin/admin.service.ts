@@ -136,6 +136,12 @@ export class AdminService {
         [id, status],
       );
       if (!updated.rows[0]) throw new NotFoundException('User not found');
+      if (status === 'suspended') {
+        await client.query(
+          `UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [id],
+        );
+      }
       await this.audit.recordWithClient(client, {
         actorUserId: actor.id,
         action: `user.${status === 'active' ? 'activated' : 'deactivated'}`,
@@ -211,6 +217,30 @@ export class AdminService {
       [userId],
     );
     return result.rows;
+  }
+
+  listAdjustments(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    return this.db
+      .query(
+        `SELECT la.*,
+                u.phone_number_e164 AS user_phone,
+                cu.phone_number_e164 AS creator_phone,
+                au.phone_number_e164 AS approver_phone
+         FROM ledger_adjustments la
+         LEFT JOIN users u ON u.id = la.user_id
+         LEFT JOIN users cu ON cu.id = la.created_by
+         LEFT JOIN users au ON au.id = la.approved_by
+         ORDER BY la.created_at DESC
+         LIMIT $1 OFFSET $2`,
+        [page.limit, page.offset],
+      )
+      .then((r) => ({
+        items: r.rows,
+        limit: page.limit,
+        offset: page.offset,
+        hasMore: r.rows.length === page.limit,
+      }));
   }
 
   auditLogs(filters: { actor?: string; action?: string; entity?: string }, limit = 50, offset = 0) {

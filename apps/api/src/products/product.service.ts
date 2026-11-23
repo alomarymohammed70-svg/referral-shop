@@ -23,6 +23,10 @@ export class ProductService {
     return this.repository.listPublic();
   }
 
+  listAdmin() {
+    return this.repository.listAdmin();
+  }
+
   async getPublic(id: string) {
     const product = await this.repository.findPublicById(id);
     if (!product) throw new NotFoundException('Product not found');

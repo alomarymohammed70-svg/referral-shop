@@ -78,6 +78,13 @@ export class AdminController {
     );
   }
 
+  @Get('ledger-adjustments') @Roles(...finance) adjustments(
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.admin.listAdjustments(Number(limit), Number(offset));
+  }
+
   @Post('ledger-adjustments') @Roles('system_owner') adjustment(
     @Body() dto: AdjustmentDto,
     @Req() req: AuthenticatedRequest,

@@ -41,6 +41,12 @@ export class ProductPublicController {
 export class ProductAdminController {
   constructor(private readonly products: ProductService) {}
 
+  @Get()
+  @ApiOperation({ summary: 'List all products for administrators' })
+  list() {
+    return this.products.listAdmin();
+  }
+
   @Post()
   @ApiOperation({ summary: 'Create a product' })
   create(@Req() request: AuthenticatedRequest, @Body() dto: CreateProductDto) {

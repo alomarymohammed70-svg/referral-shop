@@ -37,6 +37,20 @@ export class SessionService {
     };
   }
 
+  getClearCookieOptions(): {
+    httpOnly: true;
+    secure: boolean;
+    sameSite: 'lax' | 'strict' | 'none';
+    path: '/';
+  } {
+    return {
+      httpOnly: true,
+      secure: this.config.get<string>('SESSION_COOKIE_SECURE', 'false') === 'true',
+      sameSite: this.config.get<'lax' | 'strict' | 'none'>('SESSION_COOKIE_SAME_SITE', 'lax'),
+      path: '/',
+    };
+  }
+
   async create(user: AuthenticatedUser, context: RequestContext): Promise<string> {
     const token = randomBytes(32).toString('base64url');
     await this.repository.createSession({
