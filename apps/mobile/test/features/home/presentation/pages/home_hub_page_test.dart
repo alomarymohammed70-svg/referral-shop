@@ -17,10 +17,16 @@ import 'package:mobile/features/commissions/data/models/commission_model.dart';
 import 'package:mobile/features/commissions/data/repositories/commission_repository.dart';
 import 'package:mobile/features/commissions/presentation/pages/commissions_page.dart';
 import 'package:mobile/features/home/presentation/pages/home_hub_page.dart';
+import 'package:mobile/features/notifications/data/models/notification_model.dart';
+import 'package:mobile/features/notifications/data/repositories/notification_repository.dart';
+import 'package:mobile/features/notifications/presentation/pages/notifications_page.dart';
 import 'package:mobile/features/orders/data/models/create_order_request.dart';
 import 'package:mobile/features/orders/data/models/order_model.dart';
 import 'package:mobile/features/orders/data/repositories/order_repository.dart';
 import 'package:mobile/features/orders/presentation/pages/orders_list_page.dart';
+import 'package:mobile/features/referrals/data/models/downline_model.dart';
+import 'package:mobile/features/referrals/data/repositories/referral_repository.dart';
+import 'package:mobile/features/referrals/presentation/pages/referral_downline_page.dart';
 import 'package:mobile/features/wallet/data/models/ledger_entry_model.dart';
 import 'package:mobile/features/wallet/data/models/wallet_balance_model.dart';
 import 'package:mobile/features/wallet/data/repositories/wallet_repository.dart';
@@ -144,6 +150,51 @@ class FakeWithdrawalRepository implements WithdrawalRepositoryContract {
       throw UnimplementedError();
 }
 
+class FakeNotificationRepository implements NotificationRepositoryContract {
+  @override
+  Future<NotificationListResponse> getNotifications({
+    int limit = 20,
+    int offset = 0,
+  }) async =>
+      const NotificationListResponse(
+        items: [],
+        limit: 20,
+        offset: 0,
+        hasMore: false,
+      );
+
+  @override
+  Future<int> getUnreadCount() async => 0;
+
+  @override
+  Future<MarkNotificationReadResult> markNotificationRead(String id) async =>
+      MarkNotificationReadResult(id: id, isRead: true, readAt: null);
+
+  @override
+  Future<int> markAllNotificationsRead() async => 0;
+}
+
+class FakeReferralRepository implements ReferralRepositoryContract {
+  @override
+  Future<DownlineResponseModel> getDownline({
+    int? level,
+    int limit = 20,
+    int offset = 0,
+  }) async =>
+      const DownlineResponseModel(
+        summary: DownlineSummaryModel(
+          totalCount: 0,
+          level1Count: 0,
+          level2Count: 0,
+          level3Count: 0,
+        ),
+        items: [],
+        limit: 20,
+        offset: 0,
+        hasMore: false,
+      );
+}
+
 Widget buildTestHub({
   required FakeAuthRepository authRepo,
   FakeWalletRepository? walletRepo,
@@ -165,6 +216,9 @@ Widget buildTestHub({
           .overrideWithValue(FakeCommissionRepository()),
       withdrawalRepositoryProvider
           .overrideWithValue(FakeWithdrawalRepository()),
+      notificationRepositoryProvider
+          .overrideWithValue(FakeNotificationRepository()),
+      referralRepositoryProvider.overrideWithValue(FakeReferralRepository()),
     ],
     child: MaterialApp(
       theme: AppTheme.light,
@@ -416,6 +470,50 @@ void main() {
 
       expect(walletRepo.reconcileCalls, 1);
       expect(find.text('متطابق'), findsOneWidget);
+    });
+
+    testWidgets(
+        '10. navigates to NotificationsPage and ReferralDownlinePage and back cleanly',
+        (tester) async {
+      final authRepo = FakeAuthRepository();
+
+      await tester.pumpWidget(
+        buildTestHub(
+          authRepo: authRepo,
+          initialAuthState: const Authenticated(FakeAuthRepository.defaultUser),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('الإشعارات'), findsOneWidget);
+      expect(find.text('شبكة الإحالات'), findsOneWidget);
+      expect(find.text('المنتجات'), findsOneWidget);
+      expect(find.text('طلباتي'), findsOneWidget);
+      expect(find.text('المحفظة'), findsOneWidget);
+      expect(find.text('العمولات'), findsOneWidget);
+      expect(find.text('السحوبات'), findsOneWidget);
+
+      final notificationsCard = find.text('الإشعارات');
+      await tester.ensureVisible(notificationsCard);
+      await tester.pumpAndSettle();
+      await tester.tap(notificationsCard);
+      await tester.pumpAndSettle();
+      expect(find.byType(NotificationsPage), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeHubPage), findsOneWidget);
+
+      final referralsCard = find.text('شبكة الإحالات');
+      await tester.ensureVisible(referralsCard);
+      await tester.pumpAndSettle();
+      await tester.tap(referralsCard);
+      await tester.pumpAndSettle();
+      expect(find.byType(ReferralDownlinePage), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeHubPage), findsOneWidget);
     });
   });
 }

@@ -1,6 +1,13 @@
 import { Global, Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
+import { NotificationController } from './notification.controller.js';
 import { NotificationService } from './notification.service.js';
 
 @Global()
-@Module({ providers: [NotificationService], exports: [NotificationService] })
+@Module({
+  imports: [AuthModule],
+  controllers: [NotificationController],
+  providers: [NotificationService],
+  exports: [NotificationService],
+})
 export class NotificationModule {}

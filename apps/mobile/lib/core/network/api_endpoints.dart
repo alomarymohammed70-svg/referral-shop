@@ -47,6 +47,16 @@ class ApiEndpoints {
   static const String withdrawals = '/api/withdrawals';
   static String withdrawalById(String id) => '/api/withdrawals/$id';
 
+  // Notifications endpoints (relative paths)
+  static const String notifications = '/api/notifications';
+  static const String notificationsUnreadCount =
+      '/api/notifications/unread-count';
+  static String notificationRead(String id) => '/api/notifications/$id/read';
+  static const String notificationsReadAll = '/api/notifications/read-all';
+
+  // Referrals endpoints (relative paths)
+  static const String referralsDownline = '/api/referrals/downline';
+
   /// Resolves a relative path to a full [Uri] based on [baseUrl].
   static Uri uri(String path, [Map<String, dynamic>? queryParameters]) {
     final cleanPath = path.startsWith('/') ? path : '/$path';

@@ -9,7 +9,10 @@ import '../../../auth/presentation/controllers/auth_controller.dart';
 import '../../../auth/presentation/controllers/auth_state.dart';
 import '../../../catalog/presentation/pages/catalog_page.dart';
 import '../../../commissions/presentation/pages/commissions_page.dart';
+import '../../../notifications/presentation/controllers/notification_controller.dart';
+import '../../../notifications/presentation/pages/notifications_page.dart';
 import '../../../orders/presentation/pages/orders_list_page.dart';
+import '../../../referrals/presentation/pages/referral_downline_page.dart';
 import '../../../wallet/presentation/pages/wallet_page.dart';
 import '../../../withdrawals/presentation/pages/withdrawals_page.dart';
 
@@ -29,6 +32,7 @@ class HomeHubPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final authState = ref.watch(authControllerProvider);
+    final unreadCount = ref.watch(notificationControllerProvider).unreadCount;
 
     final UserModel? resolvedUser = switch (authState) {
       Authenticated(:final user) => user,
@@ -40,6 +44,23 @@ class HomeHubPage extends ConsumerWidget {
         title: const Text('الرئيسية'),
         centerTitle: true,
         actions: [
+          if (resolvedUser != null)
+            IconButton(
+              tooltip: 'الإشعارات',
+              icon: unreadCount > 0
+                  ? Badge.count(
+                      count: unreadCount,
+                      child: const Icon(Icons.notifications_outlined),
+                    )
+                  : const Icon(Icons.notifications_outlined),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const NotificationsPage(),
+                  ),
+                );
+              },
+            ),
           if (resolvedUser != null)
             IconButton(
               tooltip: 'تحديث البيانات',
@@ -94,6 +115,7 @@ class HomeHubPage extends ConsumerWidget {
     WidgetRef ref,
     UserModel account,
   ) {
+    final unreadCount = ref.watch(notificationControllerProvider).unreadCount;
     final navItems = <_HubDestination>[
       _HubDestination(
         title: 'المنتجات',
@@ -129,6 +151,21 @@ class HomeHubPage extends ConsumerWidget {
         icon: Icons.payments_outlined,
         color: AppColors.primaryDark,
         pageBuilder: () => const WithdrawalsPage(),
+      ),
+      _HubDestination(
+        title: 'شبكة الإحالات',
+        subtitle: 'فريقك عبر 3 مستويات',
+        icon: Icons.groups_outlined,
+        color: AppColors.info,
+        pageBuilder: () => const ReferralDownlinePage(),
+      ),
+      _HubDestination(
+        title: 'الإشعارات',
+        subtitle: 'تنبيهات الطلبات والعمولات والسحوبات',
+        icon: Icons.notifications_outlined,
+        color: AppColors.primary,
+        badgeCount: unreadCount > 0 ? unreadCount : null,
+        pageBuilder: () => const NotificationsPage(),
       ),
     ];
 
@@ -453,6 +490,7 @@ class _HubDestination {
   final String subtitle;
   final IconData icon;
   final Color color;
+  final int? badgeCount;
   final Widget Function() pageBuilder;
 
   const _HubDestination({
@@ -460,6 +498,7 @@ class _HubDestination {
     required this.subtitle,
     required this.icon,
     required this.color,
+    this.badgeCount,
     required this.pageBuilder,
   });
 }
@@ -524,6 +563,26 @@ class _HubNavigationCard extends StatelessWidget {
                   ],
                 ),
               ),
+              if (destination.badgeCount != null &&
+                  destination.badgeCount! > 0) ...[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '${destination.badgeCount}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               const Icon(
                 Icons.chevron_right,
                 color: AppColors.textSecondary,

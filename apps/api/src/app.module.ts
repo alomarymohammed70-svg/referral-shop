@@ -11,6 +11,7 @@ import { WalletModule } from './wallet/wallet.module.js';
 import { WithdrawalModule } from './withdrawals/withdrawal.module.js';
 import { AdminModule } from './admin/admin.module.js';
 import { NotificationModule } from './notifications/notification.module.js';
+import { ReferralModule } from './referrals/referral.module.js';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { NotificationModule } from './notifications/notification.module.js';
     WithdrawalModule,
     AdminModule,
     NotificationModule,
+    ReferralModule,
     HealthModule,
   ],
 })
