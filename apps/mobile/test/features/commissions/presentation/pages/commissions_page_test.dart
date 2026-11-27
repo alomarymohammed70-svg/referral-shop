@@ -8,10 +8,10 @@ import 'package:mobile/core/theme/app_theme.dart';
 import 'package:mobile/features/auth/data/models/user_model.dart';
 import 'package:mobile/features/auth/presentation/controllers/auth_controller.dart';
 import 'package:mobile/features/auth/presentation/controllers/auth_state.dart';
-import 'package:mobile/features/auth/presentation/pages/authenticated_placeholder_page.dart';
 import 'package:mobile/features/commissions/data/models/commission_model.dart';
 import 'package:mobile/features/commissions/data/repositories/commission_repository.dart';
 import 'package:mobile/features/commissions/presentation/pages/commissions_page.dart';
+import 'package:mobile/features/home/presentation/pages/home_hub_page.dart';
 import 'package:mobile/features/wallet/data/models/wallet_balance_model.dart';
 import 'package:mobile/features/wallet/data/repositories/wallet_repository.dart';
 import 'package:mobile/features/wallet/presentation/pages/wallet_page.dart';
@@ -35,6 +35,9 @@ class FakeWalletRepository implements WalletRepositoryContract {
 
   @override
   Future<List<Never>> getTransactions() async => [];
+
+  @override
+  Future<WalletBalanceModel> reconcile() => getWallet();
 }
 
 class FakeAuthController extends AuthController {
@@ -225,7 +228,7 @@ void main() {
           ],
           child: MaterialApp(
             theme: AppTheme.light,
-            home: const AuthenticatedPlaceholderPage(
+            home: const HomeHubPage(
               user: UserModel(
                 id: 'user-1',
                 phoneNumberE164: '+967700000001',

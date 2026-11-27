@@ -265,12 +265,30 @@ class _WalletPageState extends ConsumerState<WalletPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'معلومات المطابقة',
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.textPrimary,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'معلومات المطابقة',
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
                       ),
+                    ),
+                    TextButton.icon(
+                      key: const ValueKey('wallet_reconcile_button'),
+                      icon: const Icon(Icons.sync_outlined, size: 16),
+                      label: const Text('مطابقة الرصيد'),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () {
+                        ref.read(walletControllerProvider.notifier).reconcile();
+                      },
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 10),
                 Row(

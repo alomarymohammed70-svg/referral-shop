@@ -5,8 +5,8 @@ import '../core/responsive/responsive.dart';
 import '../core/theme/app_theme.dart';
 import '../features/auth/presentation/controllers/auth_controller.dart';
 import '../features/auth/presentation/controllers/auth_state.dart';
-import '../features/auth/presentation/pages/authenticated_placeholder_page.dart';
 import '../features/auth/presentation/pages/login_page.dart';
+import '../features/home/presentation/pages/home_hub_page.dart';
 
 class ReferralShopApp extends ConsumerStatefulWidget {
   const ReferralShopApp({super.key});
@@ -38,7 +38,7 @@ class _ReferralShopAppState extends ConsumerState<ReferralShopApp> {
           ),
         );
       case Authenticated(user: final user):
-        home = AuthenticatedPlaceholderPage(user: user);
+        home = HomeHubPage(user: user);
       case Unauthenticated():
         home = const LoginPage();
       case AuthError(message: final message):

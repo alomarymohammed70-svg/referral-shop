@@ -11,10 +11,10 @@ import 'package:mobile/features/auth/data/models/register_request.dart';
 import 'package:mobile/features/auth/data/models/user_model.dart';
 import 'package:mobile/features/auth/data/repositories/auth_repository.dart';
 import 'package:mobile/features/auth/presentation/controllers/auth_controller.dart';
-import 'package:mobile/features/auth/presentation/pages/authenticated_placeholder_page.dart';
 import 'package:mobile/features/auth/presentation/pages/login_page.dart';
 import 'package:mobile/features/auth/presentation/pages/password_page.dart';
 import 'package:mobile/features/auth/presentation/widgets/password_field.dart';
+import 'package:mobile/features/home/presentation/pages/home_hub_page.dart';
 
 class FakeAuthRepository implements AuthRepositoryContract {
   bool hasSessionResult = false;
@@ -302,14 +302,14 @@ void main() {
       await tester.tap(find.widgetWithText(FilledButton, 'تسجيل الدخول'));
       await tester.pumpAndSettle();
 
-      // Verify AuthenticatedPlaceholderPage is displayed
-      expect(find.byType(AuthenticatedPlaceholderPage), findsOneWidget);
-      expect(find.text('تم تسجيل الدخول بنجاح'), findsOneWidget);
+      // Verify HomeHubPage is displayed
+      expect(find.byType(HomeHubPage), findsOneWidget);
+      expect(find.text('حسابي'), findsOneWidget);
       expect(find.text('REF12345'), findsOneWidget);
       expect(find.text('+967700000001'), findsOneWidget);
     });
 
-    testWidgets('10. logging out from AuthenticatedPlaceholderPage returns to LoginPage', (tester) async {
+    testWidgets('10. logging out from HomeHubPage returns to LoginPage', (tester) async {
       // Start with active session
       fakeRepo.hasSessionResult = true;
       fakeRepo.currentUserResult = fakeRepo.testUser;
@@ -317,7 +317,7 @@ void main() {
       await tester.pumpWidget(createTestApp());
       await tester.pumpAndSettle();
 
-      expect(find.byType(AuthenticatedPlaceholderPage), findsOneWidget);
+      expect(find.byType(HomeHubPage), findsOneWidget);
 
       // Tap logout
       final logoutButton = find.widgetWithText(OutlinedButton, 'تسجيل الخروج');

@@ -10,11 +10,11 @@ import 'package:mobile/features/auth/data/models/register_request.dart';
 import 'package:mobile/features/auth/data/models/user_model.dart';
 import 'package:mobile/features/auth/data/repositories/auth_repository.dart';
 import 'package:mobile/features/auth/presentation/controllers/auth_controller.dart';
-import 'package:mobile/features/auth/presentation/pages/authenticated_placeholder_page.dart';
 import 'package:mobile/features/auth/presentation/pages/login_page.dart';
 import 'package:mobile/features/auth/presentation/pages/registration_page.dart';
 import 'package:mobile/features/auth/presentation/widgets/password_field.dart';
 import 'package:mobile/features/auth/presentation/widgets/phone_field.dart';
+import 'package:mobile/features/home/presentation/pages/home_hub_page.dart';
 
 class FakeAuthRepository implements AuthRepositoryContract {
   bool requestOtpCalled = false;
@@ -282,8 +282,8 @@ void main() {
       await tester.tap(registerButton);
       await tester.pumpAndSettle();
 
-      // App should now display AuthenticatedPlaceholderPage
-      expect(find.byType(AuthenticatedPlaceholderPage), findsOneWidget);
+      // App should now display HomeHubPage
+      expect(find.byType(HomeHubPage), findsOneWidget);
       expect(fakeRepo.capturedRegisterRequest?.referralCode, equals('REF777'));
     });
 

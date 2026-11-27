@@ -19,6 +19,9 @@ abstract interface class WalletRemoteDataSourceContract {
 
   /// Fetches the authenticated user's ledger entries via `GET /api/wallet/transactions`.
   Future<List<LedgerEntryModel>> getTransactions();
+
+  /// Reconciles the authenticated user's wallet via `GET /api/wallet/reconcile`.
+  Future<WalletBalanceModel> reconcile();
 }
 
 /// Remote data source communicating with `/api/wallet` endpoints.
@@ -64,5 +67,19 @@ class WalletRemoteDataSource implements WalletRemoteDataSourceContract {
       entries.add(LedgerEntryModel.fromJson(item));
     }
     return entries;
+  }
+
+  @override
+  Future<WalletBalanceModel> reconcile() async {
+    final response = await _apiClient.get(ApiEndpoints.walletReconcile);
+
+    final data = response.data;
+    if (data is! Map<String, dynamic>) {
+      throw const ValidationException(
+        'استجابة غير صالحة لبيانات مطابقة المحفظة من الخادم.',
+      );
+    }
+
+    return WalletBalanceModel.fromJson(data);
   }
 }

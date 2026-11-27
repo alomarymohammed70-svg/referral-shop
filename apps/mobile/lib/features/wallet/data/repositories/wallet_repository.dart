@@ -14,6 +14,7 @@ final walletRepositoryProvider = Provider<WalletRepositoryContract>((ref) {
 abstract interface class WalletRepositoryContract {
   Future<WalletBalanceModel> getWallet();
   Future<List<LedgerEntryModel>> getTransactions();
+  Future<WalletBalanceModel> reconcile();
 }
 
 /// Repository coordinating wallet and ledger data retrieval.
@@ -30,4 +31,7 @@ class WalletRepository implements WalletRepositoryContract {
   @override
   Future<List<LedgerEntryModel>> getTransactions() =>
       _remoteDataSource.getTransactions();
+
+  @override
+  Future<WalletBalanceModel> reconcile() => _remoteDataSource.reconcile();
 }

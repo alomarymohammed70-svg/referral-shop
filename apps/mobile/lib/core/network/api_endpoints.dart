@@ -40,6 +40,7 @@ class ApiEndpoints {
   // Wallet & Commissions endpoints (relative paths)
   static const String wallet = '/api/wallet';
   static const String walletTransactions = '/api/wallet/transactions';
+  static const String walletReconcile = '/api/wallet/reconcile';
   static const String commissions = '/api/commissions';
 
   // Withdrawals endpoints (relative paths)

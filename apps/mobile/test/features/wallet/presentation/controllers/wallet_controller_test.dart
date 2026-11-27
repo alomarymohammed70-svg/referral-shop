@@ -26,6 +26,9 @@ class FakeWalletRepository implements WalletRepositoryContract {
     getTransactionsCalls++;
     return onGetTransactions!();
   }
+
+  @override
+  Future<WalletBalanceModel> reconcile() => onGetWallet!();
 }
 
 WalletBalanceModel buildWallet({

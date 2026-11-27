@@ -127,6 +127,51 @@ class WalletController extends Notifier<WalletState> {
   /// Pull-to-refresh preserving existing data during reload.
   Future<void> refresh() => loadWallet();
 
+  /// Reconciles the wallet projection against the ledger via `GET /api/wallet/reconcile`.
+  Future<void> reconcile() async {
+    if (state is WalletLoading) return;
+
+    final previousWallet = state.wallet;
+    final previousTransactions =
+        previousWallet != null ? state.transactions : null;
+    final requestId = ++_activeRequestId;
+
+    state = WalletLoading(
+      previousWallet: previousWallet,
+      previousTransactions: previousTransactions,
+    );
+
+    try {
+      final reconciledWallet = await _repository.reconcile();
+      if (requestId != _activeRequestId) return;
+
+      final transactions = previousTransactions ?? const <LedgerEntryModel>[];
+      if (transactions.isEmpty) {
+        state = WalletEmpty(wallet: reconciledWallet);
+      } else {
+        state = WalletLoaded(
+          wallet: reconciledWallet,
+          transactions: transactions,
+        );
+      }
+    } on ApiException catch (e) {
+      if (requestId != _activeRequestId) return;
+      state = _mapApiException(
+        e,
+        previousWallet: previousWallet,
+        previousTransactions: previousTransactions,
+      );
+    } catch (_) {
+      if (requestId != _activeRequestId) return;
+      state = WalletError(
+        'تعذر مطابقة المحفظة. يرجى المحاولة لاحقًا.',
+        errorType: WalletErrorType.unknown,
+        previousWallet: previousWallet,
+        previousTransactions: previousTransactions,
+      );
+    }
+  }
+
   /// Retries loading wallet and transactions.
   Future<void> retry() => loadWallet();
 

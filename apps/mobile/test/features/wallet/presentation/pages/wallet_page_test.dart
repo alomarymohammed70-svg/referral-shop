@@ -22,6 +22,9 @@ class FakeWalletRepository implements WalletRepositoryContract {
 
   @override
   Future<List<LedgerEntryModel>> getTransactions() => onGetTransactions!();
+
+  @override
+  Future<WalletBalanceModel> reconcile() => onGetWallet!();
 }
 
 class FakeAuthController extends AuthController {
