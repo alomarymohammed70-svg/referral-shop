@@ -60,9 +60,6 @@ async function bootstrap(): Promise<void> {
     .build();
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, swaggerConfig));
 
-  const port = config.get<number>('API_PORT', 4000);
-  const host = config.get<string>('API_HOST', '0.0.0.0');
-  await app.listen({ port, host });
   app.enableShutdownHooks();
   app
     .getHttpAdapter()
@@ -70,6 +67,10 @@ async function bootstrap(): Promise<void> {
     .addHook('onClose', async () => {
       redis?.disconnect();
     });
+
+  const port = config.get<number>('API_PORT', 4000);
+  const host = config.get<string>('API_HOST', '0.0.0.0');
+  await app.listen({ port, host });
   if (env !== 'test') {
     console.log(`Referral Shop API listening on ${host}:${port}`);
   }
