@@ -321,6 +321,8 @@ void main() {
 
       // Tap logout
       final logoutButton = find.widgetWithText(OutlinedButton, 'تسجيل الخروج');
+      await tester.ensureVisible(logoutButton);
+      await tester.pumpAndSettle();
       await tester.tap(logoutButton);
       await tester.pumpAndSettle();
 

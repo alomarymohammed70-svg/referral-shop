@@ -37,6 +37,15 @@ class ApiEndpoints {
   static const String orders = '/api/orders';
   static String orderById(String id) => '/api/orders/$id';
 
+  // Wallet & Commissions endpoints (relative paths)
+  static const String wallet = '/api/wallet';
+  static const String walletTransactions = '/api/wallet/transactions';
+  static const String commissions = '/api/commissions';
+
+  // Withdrawals endpoints (relative paths)
+  static const String withdrawals = '/api/withdrawals';
+  static String withdrawalById(String id) => '/api/withdrawals/$id';
+
   /// Resolves a relative path to a full [Uri] based on [baseUrl].
   static Uri uri(String path, [Map<String, dynamic>? queryParameters]) {
     final cleanPath = path.startsWith('/') ? path : '/$path';

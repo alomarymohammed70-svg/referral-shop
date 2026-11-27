@@ -3,7 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/theme/app_colors.dart';
 import '../../../catalog/presentation/pages/catalog_page.dart';
+import '../../../commissions/presentation/pages/commissions_page.dart';
 import '../../../orders/presentation/pages/orders_list_page.dart';
+import '../../../wallet/presentation/pages/wallet_page.dart';
+import '../../../withdrawals/presentation/pages/create_withdrawal_page.dart';
+import '../../../withdrawals/presentation/pages/withdrawals_page.dart';
 import '../../data/models/user_model.dart';
 import '../controllers/auth_controller.dart';
 
@@ -37,7 +41,7 @@ class AuthenticatedPlaceholderPage extends ConsumerWidget {
       ),
       body: Center(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24.0),
+          padding: const EdgeInsets.all(16.0),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 440),
             child: Card(
@@ -47,7 +51,7 @@ class AuthenticatedPlaceholderPage extends ConsumerWidget {
                 side: const BorderSide(color: AppColors.border),
               ),
               child: Padding(
-                padding: const EdgeInsets.all(24.0),
+                padding: const EdgeInsets.all(16.0),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -55,11 +59,11 @@ class AuthenticatedPlaceholderPage extends ConsumerWidget {
                     const Center(
                       child: Icon(
                         Icons.check_circle_outline,
-                        size: 64,
+                        size: 52,
                         color: AppColors.success,
                       ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     Text(
                       'تم تسجيل الدخول بنجاح',
                       textAlign: TextAlign.center,
@@ -68,34 +72,34 @@ class AuthenticatedPlaceholderPage extends ConsumerWidget {
                             color: AppColors.textPrimary,
                           ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 12),
                     const Divider(),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 10),
                     _buildInfoRow(
                       context,
                       label: 'رقم الهاتف',
                       value: user.phoneNumberE164,
                       isLtr: true,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     _buildInfoRow(
                       context,
                       label: 'كود الإحالة',
                       value: user.referralCode,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     _buildInfoRow(
                       context,
                       label: 'الحالة',
                       value: user.status,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
                     _buildInfoRow(
                       context,
                       label: 'الأدوار',
                       value: user.roles.join(', '),
                     ),
-                    const SizedBox(height: 32),
+                    const SizedBox(height: 16),
                     FilledButton.icon(
                       icon: const Icon(Icons.storefront_outlined),
                       label: const Text('تصفح الكتالوج'),
@@ -107,7 +111,7 @@ class AuthenticatedPlaceholderPage extends ConsumerWidget {
                         );
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.receipt_long_outlined),
                       label: const Text('طلباتي'),
@@ -119,7 +123,73 @@ class AuthenticatedPlaceholderPage extends ConsumerWidget {
                         );
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(
+                              Icons.account_balance_wallet_outlined,
+                            ),
+                            label: const Text('المحفظة'),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const WalletPage(),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.monetization_on_outlined),
+                            label: const Text('العمولات'),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const CommissionsPage(),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.payments_outlined),
+                            label: const Text('السحوبات'),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const WithdrawalsPage(),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            icon: const Icon(Icons.outbox_outlined),
+                            label: const Text('طلب سحب'),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) => const CreateWithdrawalPage(),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.logout),
                       label: const Text('تسجيل الخروج'),
