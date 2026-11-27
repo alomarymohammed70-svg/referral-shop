@@ -74,15 +74,54 @@ export class OrderService {
     return this.transition(orderId, actorUserId, 'REJECTED', dto.reason, 'order.rejected', context);
   }
 
-  async complete(orderId: string, actorUserId: string, context: RequestContext) {
-    return this.transition(
+  async complete(orderId: string, actorUserId: string, context: RequestContext): Promise<OrderRecord> {
+    const current = await this.repository.findById(orderId);
+    if (!current) throw new NotFoundException('Order not found');
+    if (current.status === 'COMPLETED') {
+      return current;
+    }
+    if (!allowedTransitions[current.status].includes('COMPLETED')) {
+      throw new ConflictException(
+        `Cannot transition order from ${current.status} to COMPLETED`,
+      );
+    }
+    const updated = await this.repository.transitionWithCallback(
       orderId,
       actorUserId,
       'COMPLETED',
       undefined,
-      'order.completed',
-      context,
+      current.status,
+      async (client) => {
+        await this.audit.recordWithClient(client, {
+          actorUserId,
+          action: 'order.completed',
+          entityType: 'order',
+          entityId: orderId,
+          metadata: { from: current.status, to: 'COMPLETED', reason: undefined },
+          ...context,
+        });
+        if (!this.commissions) throw new Error('Commission service is not configured');
+        await this.commissions.distributeForCompletedOrderInTransaction(client, orderId);
+        if (this.notifications) {
+          await this.notifications.createWithClient(client, {
+            userId: current.userId,
+            type: 'order.completed',
+            title: 'Order completed',
+            body: `Order ${orderId} changed to COMPLETED`,
+            relatedEntityType: 'order',
+            relatedEntityId: orderId,
+          });
+        }
+      },
     );
+    if (!updated) {
+      const latest = await this.repository.findById(orderId);
+      if (latest?.status === 'COMPLETED') {
+        return latest;
+      }
+      throw new ConflictException('Order changed before transition could be applied');
+    }
+    return updated;
   }
 
   async cancel(orderId: string, dto: CancelOrderDto, actorUserId: string, context: RequestContext) {

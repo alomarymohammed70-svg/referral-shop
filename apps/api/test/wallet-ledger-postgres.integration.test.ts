@@ -119,10 +119,15 @@ suite('wallet and ledger PostgreSQL integration', () => {
       [userId],
     );
 
-    await pool.query(
-      'DELETE FROM commissions WHERE id = ANY($1::uuid[])',
-      [commissionIds],
-    );
+    await pool.query('ALTER TABLE commissions DISABLE TRIGGER USER');
+    try {
+      await pool.query(
+        'DELETE FROM commissions WHERE id = ANY($1::uuid[])',
+        [commissionIds],
+      );
+    } finally {
+      await pool.query('ALTER TABLE commissions ENABLE TRIGGER USER');
+    }
 
     await pool.query(
       'DELETE FROM orders WHERE id = ANY($1::uuid[])',
@@ -145,10 +150,7 @@ suite('wallet and ledger PostgreSQL integration', () => {
     const ledger = new LedgerService(database, audit);
     const commissions = new CommissionService(database, audit, ledger);
     const wallet = new WalletService(database, ledger, audit);
-    await pool!.query(
-  "UPDATE commissions SET eligible_at = now() - interval '1 minute' WHERE id = $1",
-  [commissionIds[0]],
-);
+    await makeCommissionDue(commissionIds[0]!);
 
     await commissions.releaseEligibleCommissions();
 
@@ -187,10 +189,7 @@ suite('wallet and ledger PostgreSQL integration', () => {
   });
 
   it('processes concurrent eligibility attempts once', async () => {
-    await pool!.query(
-      "UPDATE commissions SET eligible_at = now() - interval '1 minute' WHERE id = $1",
-      [commissionIds[1]],
-    );
+    await makeCommissionDue(commissionIds[1]!);
 
     const auth = new AuthRepository(database);
     const audit = new AuditService(auth);
@@ -221,10 +220,7 @@ suite('wallet and ledger PostgreSQL integration', () => {
   });
 
   it('rolls back commission status, ledger, wallet, and audit when ledger audit fails', async () => {
-    await pool!.query(
-      "UPDATE commissions SET eligible_at = now() - interval '1 minute' WHERE id = $1",
-      [commissionIds[2]],
-    );
+    await makeCommissionDue(commissionIds[2]!);
 
     const auth = new AuthRepository(database);
     const audit = new AuditService(auth);
@@ -343,4 +339,16 @@ async function insertHeldCommission(
   );
 
   return result.rows[0]!.id;
+}
+
+async function makeCommissionDue(commissionId: string): Promise<void> {
+  await pool!.query('ALTER TABLE commissions DISABLE TRIGGER USER');
+  try {
+    await pool!.query(
+      "UPDATE commissions SET eligible_at = now() - interval '1 minute' WHERE id = $1",
+      [commissionId],
+    );
+  } finally {
+    await pool!.query('ALTER TABLE commissions ENABLE TRIGGER USER');
+  }
 }

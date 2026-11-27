@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CommissionReleaseScheduler } from '../src/commissions/commission-release.scheduler.js';
 import { CommissionService } from '../src/commissions/commission.service.js';
 
 const completedAt = new Date('2026-01-01T00:00:00.000Z');
@@ -142,5 +143,192 @@ describe('commission distribution', () => {
       expect.anything(),
       'commission-due',
     );
+  });
+
+  it('creates 0 commissions when buyer has no referral', async () => {
+    const { service, query, audit } = setup([null]);
+    const records = await service.distributeForCompletedOrder('order-1');
+    expect(records).toEqual([]);
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO commissions'))).toBe(
+      false,
+    );
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('calculates L1 (20%), L2 (10%), L3 (5%) on subtotal - discount and stops at 3 levels (excluding L4)', async () => {
+    const chain: Record<string, string | null> = {
+      'buyer-1': 'sponsor-1',
+      'sponsor-1': 'sponsor-2',
+      'sponsor-2': 'sponsor-3',
+      'sponsor-3': 'sponsor-4',
+      'sponsor-4': null,
+    };
+    const insertedParams: unknown[][] = [];
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM orders')) {
+        return {
+          rows: [
+            {
+              id: 'order-1',
+              user_id: 'buyer-1',
+              status: 'COMPLETED',
+              subtotal: '12000.00',
+              discount_amount: '2000.00',
+              currency: 'YER',
+              completed_at: completedAt,
+            },
+          ],
+        };
+      }
+      if (sql.includes('FROM users')) {
+        const id = String(params[0]);
+        return { rows: [{ id, referred_by_user_id: chain[id] ?? null }] };
+      }
+      if (sql.includes('INSERT INTO commissions')) {
+        insertedParams.push(params);
+        const level = params[3] as 1 | 2 | 3;
+        return { rows: [row(`commission-${level}`, level)] };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+    const database = {
+      transaction: vi.fn(async (callback: (client: any) => Promise<unknown>) => callback({ query })),
+    };
+    const audit = {
+      record: vi.fn(async () => undefined),
+      recordWithClient: vi.fn(async (_client: unknown, event: unknown) => audit.record(event)),
+    };
+    const service = new CommissionService(database as any, audit as any, {} as any);
+
+    const records = await service.distributeForCompletedOrder('order-1');
+    expect(records).toHaveLength(3);
+    expect(insertedParams).toHaveLength(3);
+    expect(insertedParams[0]).toEqual([
+      'order-1',
+      'sponsor-1',
+      'buyer-1',
+      1,
+      '0.2000',
+      '10000.00',
+      '2000.00',
+      completedAt,
+    ]);
+    expect(insertedParams[1]).toEqual([
+      'order-1',
+      'sponsor-2',
+      'buyer-1',
+      2,
+      '0.1000',
+      '10000.00',
+      '1000.00',
+      completedAt,
+    ]);
+    expect(insertedParams[2]).toEqual([
+      'order-1',
+      'sponsor-3',
+      'buyer-1',
+      3,
+      '0.0500',
+      '10000.00',
+      '500.00',
+      completedAt,
+    ]);
+    expect(insertedParams.some((p) => p[1] === 'sponsor-4' || p[1] === 'buyer-1')).toBe(false);
+  });
+
+  it.each(['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'] as const)(
+    'rejects %s orders before inserting commissions',
+    async (status) => {
+      const { service, query } = setup([]);
+      query.mockImplementationOnce(async () => ({
+        rows: [
+          {
+            id: 'order-1',
+            user_id: 'buyer-1',
+            status,
+            subtotal: '10000.00',
+            discount_amount: '0.00',
+            currency: 'YER',
+            completed_at: null,
+          },
+        ],
+      }));
+      await expect(service.distributeForCompletedOrder('order-1')).rejects.toThrow(
+        'Only completed orders can generate commissions',
+      );
+      expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO commissions'))).toBe(
+        false,
+      );
+    },
+  );
+
+  it('detects referral cycles without infinite traversal or creating commissions', async () => {
+    const chain: Record<string, string | null> = {
+      'buyer-1': 'sponsor-1',
+      'sponsor-1': 'buyer-1',
+    };
+    const query = vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('FROM orders')) {
+        return {
+          rows: [
+            {
+              id: 'order-1',
+              user_id: 'buyer-1',
+              status: 'COMPLETED',
+              subtotal: '10000.00',
+              discount_amount: '0.00',
+              currency: 'YER',
+              completed_at: completedAt,
+            },
+          ],
+        };
+      }
+      if (sql.includes('FROM users')) {
+        const id = String(params[0]);
+        return { rows: [{ id, referred_by_user_id: chain[id] ?? null }] };
+      }
+      throw new Error(`Unexpected SQL: ${sql}`);
+    });
+    const database = {
+      transaction: vi.fn(async (callback: (client: any) => Promise<unknown>) => callback({ query })),
+    };
+    const service = new CommissionService(database as any, { recordWithClient: vi.fn() } as any, {} as any);
+
+    await expect(service.distributeForCompletedOrder('order-1')).rejects.toThrow(
+      'Referral cycle detected',
+    );
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('INSERT INTO commissions'))).toBe(
+      false,
+    );
+  });
+});
+
+describe('commission release scheduler', () => {
+  it('runs releaseEligibleCommissions without overlapping in-flight sweeps and shuts down cleanly', async () => {
+    let resolveRelease: (() => void) | undefined;
+    const releasePromise = new Promise<any[]>((resolve) => {
+      resolveRelease = () => resolve([]);
+    });
+    const commissionService = {
+      releaseEligibleCommissions: vi.fn(() => releasePromise),
+    };
+    const scheduler = new CommissionReleaseScheduler(commissionService as any, {
+      get: () => 'test',
+    } as any);
+    scheduler.onModuleInit();
+
+    const p1 = scheduler.runOnce();
+    const p2 = scheduler.runOnce();
+    expect(commissionService.releaseEligibleCommissions).toHaveBeenCalledTimes(1);
+
+    let destroyed = false;
+    const stopPromise = scheduler.onModuleDestroy().then(() => {
+      destroyed = true;
+    });
+    expect(destroyed).toBe(false);
+
+    resolveRelease!();
+    await Promise.all([p1, p2, stopPromise]);
+    expect(destroyed).toBe(true);
   });
 });

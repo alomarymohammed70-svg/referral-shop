@@ -6,14 +6,15 @@ import { DatabaseService } from '../database/database.service.js';
 export interface LedgerEntryRecord {
   id: string;
   userId: string;
-  entryType: 'COMMISSION' | 'WITHDRAWAL';
+  entryType: 'COMMISSION' | 'WITHDRAWAL' | 'ADJUSTMENT';
   direction: 'CREDIT' | 'DEBIT';
   amount: string;
   currency: 'YER';
-  referenceType: 'COMMISSION';
+  referenceType: 'COMMISSION' | 'WITHDRAWAL' | 'ADJUSTMENT';
   referenceId: string;
   commissionId: string | null;
   withdrawalId: string | null;
+  adjustmentId: string | null;
   description: string;
   createdAt: Date;
 }
@@ -162,14 +163,15 @@ type CommissionRow = CommissionCreditRow & {
 type LedgerRow = {
   id: string;
   user_id: string;
-  entry_type: 'COMMISSION' | 'WITHDRAWAL';
+  entry_type: 'COMMISSION' | 'WITHDRAWAL' | 'ADJUSTMENT';
   direction: 'CREDIT' | 'DEBIT';
   amount: string;
   currency: 'YER';
-  reference_type: 'COMMISSION';
+  reference_type: 'COMMISSION' | 'WITHDRAWAL' | 'ADJUSTMENT';
   reference_id: string;
   commission_id: string | null;
   withdrawal_id: string | null;
+  adjustment_id: string | null;
   description: string;
   created_at: Date;
 };
@@ -186,6 +188,7 @@ function mapLedger(row: LedgerRow): LedgerEntryRecord {
     referenceId: row.reference_id,
     commissionId: row.commission_id,
     withdrawalId: row.withdrawal_id,
+    adjustmentId: row.adjustment_id ?? null,
     description: row.description,
     createdAt: row.created_at,
   };

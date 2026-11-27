@@ -180,7 +180,31 @@ describe('order ownership and state machine', () => {
     expect(audit.record.mock.calls[0]?.[0].action).not.toContain('commission');
   });
 
+  it('returns an already COMPLETED order idempotently without duplicate transition or commissions', async () => {
+    const completed = { ...order('COMPLETED'), completedAt: new Date('2026-01-01T00:00:00.000Z') };
+    const { service, repository, audit, commissions } = setup(completed);
+    const result = await service.complete('order-1', 'employee-1', {});
+    expect(result).toEqual(completed);
+    expect(repository.transitionWithCallback).not.toHaveBeenCalled();
+    expect(commissions.distributeForCompletedOrderInTransaction).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('returns COMPLETED order when a concurrent completion commits first', async () => {
+    const completed = { ...order('COMPLETED'), completedAt: new Date('2026-01-01T00:00:00.000Z') };
+    const { service, repository, audit } = setup(order('APPROVED'));
+    repository.findById
+      .mockResolvedValueOnce(order('APPROVED'))
+      .mockResolvedValueOnce(completed);
+    repository.transitionWithCallback.mockResolvedValueOnce(undefined);
+
+    const result = await service.complete('order-1', 'employee-1', {});
+    expect(result).toEqual(completed);
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
   it.each([
+    ['PENDING', 'COMPLETED'],
     ['REJECTED', 'APPROVED'],
     ['REJECTED', 'COMPLETED'],
     ['COMPLETED', 'PENDING'],
