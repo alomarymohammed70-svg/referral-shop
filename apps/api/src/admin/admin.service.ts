@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
@@ -249,11 +250,13 @@ export class AdminService {
         `SELECT la.*,
                 u.phone_number_e164 AS user_phone,
                 cu.phone_number_e164 AS creator_phone,
-                au.phone_number_e164 AS approver_phone
+                au.phone_number_e164 AS approver_phone,
+                ru.phone_number_e164 AS rejector_phone
          FROM ledger_adjustments la
          LEFT JOIN users u ON u.id = la.user_id
          LEFT JOIN users cu ON cu.id = la.created_by
          LEFT JOIN users au ON au.id = la.approved_by
+         LEFT JOIN users ru ON ru.id = la.rejected_by
          ORDER BY la.created_at DESC
          LIMIT $1 OFFSET $2`,
         [page.limit, page.offset],
@@ -294,93 +297,233 @@ export class AdminService {
     dto: { userId: string; amount: string; direction: 'CREDIT' | 'DEBIT'; reason: string },
     actor: AuthenticatedUser,
     context: RequestContext,
+    idempotencyKey?: string,
   ) {
-    if (dto.reason.trim().length < 10)
+    const trimmedReason = dto.reason.trim();
+    if (trimmedReason.length < 10)
       throw new BadRequestException('Reason must be at least 10 characters');
-    return this.db.transaction(async (client) => {
-      const created = await client.query<{ id: string }>(
-        `INSERT INTO ledger_adjustments (user_id, amount, direction, reason, created_by) VALUES ($1, $2::numeric, $3, $4, $5) RETURNING id`,
-        [dto.userId, dto.amount, dto.direction, dto.reason.trim(), actor.id],
-      );
-      const adjustmentId = created.rows[0]?.id;
-      if (!adjustmentId) throw new ConflictException('Adjustment was not created');
-      await this.audit.recordWithClient(client, {
-        actorUserId: actor.id,
-        action: 'ledger_adjustment.created',
-        entityType: 'ledger_adjustment',
-        entityId: adjustmentId,
-        metadata: { direction: dto.direction, amount: dto.amount },
-        ...context,
-      });
-      return { id: adjustmentId };
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const fingerprint = hashAdjustmentPayload({
+      action: 'create',
+      userId: dto.userId,
+      amount: dto.amount,
+      direction: dto.direction,
+      reason: trimmedReason,
     });
+    try {
+      return await this.db.transaction(async (client) => {
+        const existing = await client.query<{
+          id: string;
+          create_request_fingerprint: string | null;
+        }>(
+          `SELECT id, create_request_fingerprint
+           FROM ledger_adjustments
+           WHERE created_by = $1 AND create_idempotency_key = $2
+           FOR UPDATE`,
+          [actor.id, key],
+        );
+        if (existing.rows[0]) {
+          if (existing.rows[0].create_request_fingerprint !== fingerprint) {
+            throw new ConflictException('Idempotency key was reused with a different payload');
+          }
+          return { id: existing.rows[0].id };
+        }
+        const created = await client.query<{ id: string }>(
+          `INSERT INTO ledger_adjustments
+             (user_id, amount, direction, reason, created_by, create_idempotency_key, create_request_fingerprint)
+           VALUES ($1, $2::numeric, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [dto.userId, dto.amount, dto.direction, trimmedReason, actor.id, key, fingerprint],
+        );
+        const adjustmentId = created.rows[0]?.id;
+        if (!adjustmentId) throw new ConflictException('Adjustment was not created');
+        await this.audit.recordWithClient(client, {
+          actorUserId: actor.id,
+          action: 'ledger_adjustment.created',
+          entityType: 'ledger_adjustment',
+          entityId: adjustmentId,
+          metadata: { direction: dto.direction, amount: dto.amount },
+          ...context,
+        });
+        return { id: adjustmentId };
+      });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException('Idempotency key was reused');
+      }
+      throw error;
+    }
   }
 
-  async approveAdjustment(id: string, actor: AuthenticatedUser, context: RequestContext) {
-    return this.db.transaction(async (client) => {
-      const current = await client.query(
-        `SELECT * FROM ledger_adjustments WHERE id = $1 FOR UPDATE`,
-        [id],
-      );
-      const adjustment = current.rows[0];
-      if (!adjustment) throw new NotFoundException('Adjustment not found');
-      if (adjustment.status !== 'PENDING') throw new ConflictException('Adjustment is not pending');
-      if (adjustment.created_by === actor.id)
-        throw new ConflictException('Creator cannot approve adjustment');
-      const wallet = await client.query<{ available_balance: string }>(
-        'SELECT available_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE',
-        [adjustment.user_id],
-      );
-      const walletRow = wallet.rows[0];
-      if (!walletRow) throw new ConflictException('Wallet account not found');
-      const derived = await client.query<{ balance: string }>(
-        `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0)::numeric AS balance
-         FROM ledger_entries WHERE user_id = $1 AND currency = 'YER'`,
-        [adjustment.user_id],
-      );
-      if (
-        decimalToCents(walletRow.available_balance) !==
-        decimalToCents(derived.rows[0]?.balance ?? '0')
-      ) {
-        throw new ConflictException('Wallet reconciliation mismatch');
-      }
-      if (
-        adjustment.direction === 'DEBIT' &&
-        decimalToCents(walletRow.available_balance) < decimalToCents(adjustment.amount)
-      ) {
-        throw new ConflictException('Insufficient authoritative ledger balance');
-      }
-      const entry = await client.query(
-        `INSERT INTO ledger_entries (user_id, entry_type, direction, amount, currency, reference_type, reference_id, adjustment_id, description)
-        VALUES ($1, 'ADJUSTMENT', $2, $3, 'YER', 'ADJUSTMENT', $4, $4, $5) RETURNING id`,
-        [
-          adjustment.user_id,
-          adjustment.direction,
-          adjustment.amount,
-          adjustment.id,
-          `Approved ledger adjustment: ${adjustment.reason}`,
-        ],
-      );
-      const updated = await client.query(
-        `UPDATE ledger_adjustments SET status = 'APPLIED', approved_by = $2, approved_at = now(), ledger_entry_id = $3 WHERE id = $1 RETURNING *`,
-        [id, actor.id, entry.rows[0].id],
-      );
-      const projection = await client.query(
-        `UPDATE wallet_accounts SET available_balance = available_balance ${adjustment.direction === 'CREDIT' ? '+' : '-'} $2::numeric, updated_at = now() WHERE user_id = $1 AND (available_balance ${adjustment.direction === 'CREDIT' ? '>= 0' : '>= $2::numeric'}) RETURNING user_id`,
-        [adjustment.user_id, adjustment.amount],
-      );
-      if (!projection.rows[0])
-        throw new ConflictException('Wallet account not found or insufficient balance');
-      await this.audit.recordWithClient(client, {
-        actorUserId: actor.id,
-        action: 'ledger_adjustment.approved',
-        entityType: 'ledger_adjustment',
-        entityId: id,
-        metadata: { ledgerEntryId: entry.rows[0].id },
-        ...context,
+  async approveAdjustment(
+    id: string,
+    actor: AuthenticatedUser,
+    context: RequestContext,
+    idempotencyKey?: string,
+  ) {
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const fingerprint = hashAdjustmentPayload({ action: 'approve', id });
+    try {
+      return await this.db.transaction(async (client) => {
+        const current = await client.query(
+          `SELECT * FROM ledger_adjustments WHERE id = $1 FOR UPDATE`,
+          [id],
+        );
+        const adjustment = current.rows[0];
+        if (!adjustment) throw new NotFoundException('Adjustment not found');
+        if (adjustment.status === 'APPLIED') {
+          if (
+            adjustment.decision_idempotency_key === key &&
+            adjustment.decision_request_fingerprint === fingerprint
+          ) {
+            return adjustment;
+          }
+          throw new ConflictException('Adjustment is not pending');
+        }
+        if (adjustment.status !== 'PENDING') throw new ConflictException('Adjustment is not pending');
+        if (adjustment.created_by === actor.id)
+          throw new ConflictException('Creator cannot approve adjustment');
+        const reusedElsewhere = await client.query<{ id: string }>(
+          `SELECT id FROM ledger_adjustments
+           WHERE decision_idempotency_key = $1 AND id <> $2
+           LIMIT 1`,
+          [key, id],
+        );
+        if (reusedElsewhere.rows[0]) {
+          throw new ConflictException('Idempotency key was already used for another adjustment');
+        }
+        const wallet = await client.query<{ available_balance: string }>(
+          'SELECT available_balance FROM wallet_accounts WHERE user_id = $1 FOR UPDATE',
+          [adjustment.user_id],
+        );
+        const walletRow = wallet.rows[0];
+        if (!walletRow) throw new ConflictException('Wallet account not found');
+        const derived = await client.query<{ balance: string }>(
+          `SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0)::numeric AS balance
+           FROM ledger_entries WHERE user_id = $1 AND currency = 'YER'`,
+          [adjustment.user_id],
+        );
+        if (
+          decimalToCents(walletRow.available_balance) !==
+          decimalToCents(derived.rows[0]?.balance ?? '0')
+        ) {
+          throw new ConflictException('Wallet reconciliation mismatch');
+        }
+        if (
+          adjustment.direction === 'DEBIT' &&
+          decimalToCents(walletRow.available_balance) < decimalToCents(adjustment.amount)
+        ) {
+          throw new ConflictException('Insufficient authoritative ledger balance');
+        }
+        const entry = await client.query(
+          `INSERT INTO ledger_entries (user_id, entry_type, direction, amount, currency, reference_type, reference_id, adjustment_id, description)
+          VALUES ($1, 'ADJUSTMENT', $2, $3, 'YER', 'ADJUSTMENT', $4, $4, $5) RETURNING id`,
+          [
+            adjustment.user_id,
+            adjustment.direction,
+            adjustment.amount,
+            adjustment.id,
+            `Approved ledger adjustment: ${adjustment.reason}`,
+          ],
+        );
+        const updated = await client.query(
+          `UPDATE ledger_adjustments
+           SET status = 'APPLIED', approved_by = $2, approved_at = now(), ledger_entry_id = $3,
+               decision_idempotency_key = $4, decision_request_fingerprint = $5
+           WHERE id = $1 AND status = 'PENDING'
+           RETURNING *`,
+          [id, actor.id, entry.rows[0].id, key, fingerprint],
+        );
+        const projection = await client.query(
+          `UPDATE wallet_accounts SET available_balance = available_balance ${adjustment.direction === 'CREDIT' ? '+' : '-'} $2::numeric, updated_at = now() WHERE user_id = $1 AND (available_balance ${adjustment.direction === 'CREDIT' ? '>= 0' : '>= $2::numeric'}) RETURNING user_id`,
+          [adjustment.user_id, adjustment.amount],
+        );
+        if (!projection.rows[0])
+          throw new ConflictException('Wallet account not found or insufficient balance');
+        await this.audit.recordWithClient(client, {
+          actorUserId: actor.id,
+          action: 'ledger_adjustment.approved',
+          entityType: 'ledger_adjustment',
+          entityId: id,
+          metadata: { ledgerEntryId: entry.rows[0].id },
+          ...context,
+        });
+        return updated.rows[0];
       });
-      return updated.rows[0];
-    });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException('Idempotency key was already used');
+      }
+      throw error;
+    }
+  }
+
+  async rejectAdjustment(
+    id: string,
+    reason: string,
+    actor: AuthenticatedUser,
+    context: RequestContext,
+    idempotencyKey?: string,
+  ) {
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length < 5) {
+      throw new BadRequestException('Rejection reason must be at least 5 characters');
+    }
+    const key = normalizeIdempotencyKey(idempotencyKey);
+    const fingerprint = hashAdjustmentPayload({ action: 'reject', id, reason: trimmedReason });
+    try {
+      return await this.db.transaction(async (client) => {
+        const current = await client.query(
+          `SELECT * FROM ledger_adjustments WHERE id = $1 FOR UPDATE`,
+          [id],
+        );
+        const adjustment = current.rows[0];
+        if (!adjustment) throw new NotFoundException('Adjustment not found');
+        if (adjustment.status === 'REJECTED') {
+          if (
+            adjustment.decision_idempotency_key === key &&
+            adjustment.decision_request_fingerprint === fingerprint
+          ) {
+            return adjustment;
+          }
+          throw new ConflictException('Adjustment is not pending');
+        }
+        if (adjustment.status !== 'PENDING') throw new ConflictException('Adjustment is not pending');
+        if (adjustment.created_by === actor.id)
+          throw new ConflictException('Creator cannot reject adjustment');
+        const reusedElsewhere = await client.query<{ id: string }>(
+          `SELECT id FROM ledger_adjustments
+           WHERE decision_idempotency_key = $1 AND id <> $2
+           LIMIT 1`,
+          [key, id],
+        );
+        if (reusedElsewhere.rows[0]) {
+          throw new ConflictException('Idempotency key was already used for another adjustment');
+        }
+        const updated = await client.query(
+          `UPDATE ledger_adjustments
+           SET status = 'REJECTED', rejected_by = $2, rejected_at = now(), rejection_reason = $3,
+               decision_idempotency_key = $4, decision_request_fingerprint = $5
+           WHERE id = $1 AND status = 'PENDING'
+           RETURNING *`,
+          [id, actor.id, trimmedReason, key, fingerprint],
+        );
+        await this.audit.recordWithClient(client, {
+          actorUserId: actor.id,
+          action: 'ledger_adjustment.rejected',
+          entityType: 'ledger_adjustment',
+          entityId: id,
+          metadata: { reason: trimmedReason },
+          ...context,
+        });
+        return updated.rows[0];
+      });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException('Idempotency key was already used');
+      }
+      throw error;
+    }
   }
 
   async createNotification(
@@ -441,4 +584,19 @@ export class AdminService {
         return { success: true };
       });
   }
+}
+
+function normalizeIdempotencyKey(value: string | undefined): string {
+  const key = value?.trim();
+  if (!key || key.length > 128) {
+    throw new BadRequestException('A valid Idempotency-Key is required');
+  }
+  return key;
+}
+
+function hashAdjustmentPayload(value: Record<string, unknown>): string {
+  const sorted = Object.fromEntries(
+    Object.entries(value).sort(([a], [b]) => a.localeCompare(b)),
+  );
+  return createHash('sha256').update(JSON.stringify(sorted)).digest('hex');
 }

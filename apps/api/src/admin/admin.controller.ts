@@ -1,11 +1,23 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiCookieAuth, ApiTags } from '@nestjs/swagger';
 import type { FastifyRequest } from 'fastify';
 import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { SessionGuard, type AuthenticatedRequest } from '../auth/session.guard.js';
 import { AdminService } from './admin.service.js';
-import { AdjustmentDto, ReasonDto } from './admin.dto.js';
+import { AdjustmentDto, ReasonDto, RejectAdjustmentDto } from './admin.dto.js';
 
 const managers = ['system_manager', 'system_owner'] as const;
 const finance = ['finance_employee', 'system_manager', 'system_owner'] as const;
@@ -85,17 +97,27 @@ export class AdminController {
     return this.admin.listAdjustments(Number(limit), Number(offset));
   }
 
-  @Post('ledger-adjustments') @Roles('system_owner') adjustment(
+  @Post('ledger-adjustments') @Roles(...finance) adjustment(
     @Body() dto: AdjustmentDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() req: AuthenticatedRequest,
   ) {
-    return this.admin.createAdjustment(dto, req.user!, context(req));
+    return this.admin.createAdjustment(dto, req.user!, context(req), idempotencyKey);
   }
   @Post('ledger-adjustments/:id/approve') @Roles('system_owner') approveAdjustment(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() req: AuthenticatedRequest,
   ) {
-    return this.admin.approveAdjustment(id, req.user!, context(req));
+    return this.admin.approveAdjustment(id, req.user!, context(req), idempotencyKey);
+  }
+  @Post('ledger-adjustments/:id/reject') @Roles('system_owner') rejectAdjustment(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: RejectAdjustmentDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.admin.rejectAdjustment(id, dto.reason, req.user!, context(req), idempotencyKey);
   }
 
   @Get('notifications') @Roles(...readAll) notifications(

@@ -10,6 +10,7 @@ import {
   hasAdminRole,
   hasProductRole,
   hasAdjustmentViewRole,
+  hasAdjustmentCreateRole,
   hasAdjustmentMutateRole,
   logoutAdmin,
 } from './auth';
@@ -505,6 +506,10 @@ export default function AdminPanel({
       return;
     }
 
+    if (typeof window !== 'undefined' && !window.confirm('هل أنت متأكد من اعتماد وتطبيق هذه التسوية على الأستاذ العام؟')) {
+      return;
+    }
+
     setActionLoadingId(id);
     setError('');
     setSuccessMessage('');
@@ -525,6 +530,48 @@ export default function AdminPanel({
         return;
       }
       setError(e instanceof Error ? e.message : 'تعذر اعتماد التسوية');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleRejectAdjustment(id: string, creatorId?: string) {
+    if (actionLoadingId) return;
+
+    if (currentUser?.id && creatorId && currentUser.id === creatorId) {
+      setError('لا يمكن لمنشئ التسوية رفضها بنفسه (يتطلب رقابة ثنائية)');
+      return;
+    }
+
+    const reason =
+      typeof window !== 'undefined' ? window.prompt('سبب رفض التسوية (5 أحرف على الأقل):') : '';
+    if (!reason || reason.trim().length < 5) {
+      if (reason !== null) {
+        setError('سبب الرفض إلزامي ويجب ألا يقل عن 5 أحرف');
+      }
+      return;
+    }
+
+    setActionLoadingId(id);
+    setError('');
+    setSuccessMessage('');
+
+    try {
+      const res = await executeRejectAdjustment(id, reason, currentUser?.id, creatorId, api);
+      setSuccessMessage(res.message);
+      await load('ledger-adjustments');
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      if (e instanceof AuthError && e.statusCode === 403) {
+        setError('غير مصرح لك برفض التسوية (يتطلب دور مالك النظام)');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر رفض التسوية');
     } finally {
       setActionLoadingId(null);
     }
@@ -683,7 +730,7 @@ export default function AdminPanel({
               onCancel={() => setShowCreateProduct(false)}
             />
           )}
-          {section === 'ledger-adjustments' && hasAdjustmentMutateRole(currentUser?.roles) && (
+          {section === 'ledger-adjustments' && hasAdjustmentCreateRole(currentUser?.roles) && (
             <div className="toolbar" style={{ marginBottom: 16 }}>
               <button
                 type="button"
@@ -725,6 +772,7 @@ export default function AdminPanel({
               onWithdrawalAction={handleWithdrawalAction}
               onProductAction={handleProductAction}
               onAdjustmentApprove={handleApproveAdjustment}
+              onAdjustmentReject={handleRejectAdjustment}
               canManageProducts={hasProductRole(currentUser?.roles)}
               actionLoadingId={actionLoadingId}
             />
@@ -745,6 +793,7 @@ export function RenderSection({
   onWithdrawalAction,
   onProductAction,
   onAdjustmentApprove,
+  onAdjustmentReject,
   canManageProducts = false,
   actionLoadingId,
 }: {
@@ -757,6 +806,7 @@ export function RenderSection({
   onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer') => void) | undefined;
   onProductAction?: ((id: string, action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status', row?: any) => void) | undefined;
   onAdjustmentApprove?: ((id: string, creatorId?: string | undefined) => void) | undefined;
+  onAdjustmentReject?: ((id: string, creatorId?: string | undefined) => void) | undefined;
   canManageProducts?: boolean | undefined;
   actionLoadingId?: string | null | undefined;
 }) {
@@ -933,6 +983,9 @@ export function RenderSection({
             'created_at',
             'approver_phone',
             'approved_at',
+            'rejector_phone',
+            'rejected_at',
+            'rejection_reason',
           ]}
           action={(row: any) => (
             <AdjustmentActionButtons
@@ -941,6 +994,7 @@ export function RenderSection({
               userRoles={currentUser?.roles}
               disabled={actionLoadingId === row.id}
               onApprove={() => onAdjustmentApprove?.(row.id, row.created_by)}
+              onReject={() => onAdjustmentReject?.(row.id, row.created_by)}
             />
           )}
         />
@@ -1517,12 +1571,14 @@ export function AdjustmentActionButtons({
   userRoles,
   disabled = false,
   onApprove,
+  onReject,
 }: {
   adjustment: any;
   currentUserId?: string | undefined;
   userRoles?: string[] | undefined;
   disabled?: boolean | undefined;
   onApprove?: ((id: string) => void) | undefined;
+  onReject?: ((id: string) => void) | undefined;
 }) {
   const status = String(adjustment?.status || '').toUpperCase();
   const canMutate = hasAdjustmentMutateRole(userRoles);
@@ -1559,6 +1615,15 @@ export function AdjustmentActionButtons({
         title="اعتماد التسوية وتطبيقها على الأستاذ العام"
       >
         {disabled ? 'جارٍ…' : 'اعتماد التسوية'}
+      </button>
+      <button
+        type="button"
+        className="order-btn order-btn-reject"
+        disabled={disabled}
+        onClick={() => onReject?.(adjustment.id)}
+        title="رفض التسوية بدون أي أثر مالي"
+      >
+        {disabled ? 'جارٍ…' : 'رفض التسوية'}
       </button>
     </div>
   );
@@ -1713,9 +1778,17 @@ export function CreateAdjustmentForm({
   );
 }
 
+function nextAdjustmentIdempotencyKey(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `adj-${globalThis.crypto.randomUUID()}`;
+  }
+  return `adj-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export async function executeCreateAdjustment(
   payload: { userId: string; amount: string; direction: 'CREDIT' | 'DEBIT'; reason: string },
   fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+  idempotencyKey = nextAdjustmentIdempotencyKey(),
 ): Promise<{ success: boolean; id: string; message: string }> {
   const trimmedUserId = payload.userId.trim();
   const trimmedAmount = payload.amount.trim();
@@ -1743,6 +1816,7 @@ export async function executeCreateAdjustment(
 
   const res = await fetcher('/admin/ledger-adjustments', {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify(body),
   });
 
@@ -1758,13 +1832,41 @@ export async function executeApproveAdjustment(
   currentUserId?: string | undefined,
   adjustmentCreatorId?: string | undefined,
   fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+  idempotencyKey = nextAdjustmentIdempotencyKey(),
 ): Promise<{ success: boolean; message: string }> {
   if (currentUserId && adjustmentCreatorId && currentUserId === adjustmentCreatorId) {
     throw new Error('لا يمكن لمنشئ التسوية اعتمادها بنفسه (يتطلب رقابة ثنائية)');
   }
   const endpoint = `/admin/ledger-adjustments/${adjustmentId}/approve`;
-  await fetcher(endpoint, { method: 'POST' });
+  await fetcher(endpoint, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+  });
   return { success: true, message: 'تم اعتماد وتطبيق التسوية بنجاح على الأستاذ العام' };
+}
+
+export async function executeRejectAdjustment(
+  adjustmentId: string,
+  reason: string,
+  currentUserId?: string | undefined,
+  adjustmentCreatorId?: string | undefined,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+  idempotencyKey = nextAdjustmentIdempotencyKey(),
+): Promise<{ success: boolean; message: string }> {
+  if (currentUserId && adjustmentCreatorId && currentUserId === adjustmentCreatorId) {
+    throw new Error('لا يمكن لمنشئ التسوية رفضها بنفسه (يتطلب رقابة ثنائية)');
+  }
+  const trimmedReason = reason.trim();
+  if (trimmedReason.length < 5) {
+    throw new Error('سبب الرفض إلزامي ويجب ألا يقل عن 5 أحرف');
+  }
+  const endpoint = `/admin/ledger-adjustments/${adjustmentId}/reject`;
+  await fetcher(endpoint, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ reason: trimmedReason }),
+  });
+  return { success: true, message: 'تم رفض التسوية بنجاح دون أي أثر مالي' };
 }
 
 function sectionsLabel(section: Section) {
@@ -1914,6 +2016,9 @@ export function columnLabel(value: string) {
         approvedBy: 'المعتمد',
         approved_at: 'تاريخ الاعتماد',
         approvedAt: 'تاريخ الاعتماد',
+        rejector_phone: 'الرافض',
+        rejected_at: 'تاريخ الرفض',
+        rejection_reason: 'سبب الرفض',
         ledger_entry_id: 'قيد الأستاذ',
         adjustment_id: 'معرف التسوية',
       } as Record<string, string>

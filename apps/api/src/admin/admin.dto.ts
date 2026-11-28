@@ -23,3 +23,9 @@ export class AdjustmentDto {
   @MinLength(10)
   reason!: string;
 }
+
+export class RejectAdjustmentDto {
+  @IsString()
+  @MinLength(5)
+  reason!: string;
+}

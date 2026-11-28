@@ -10,10 +10,12 @@ import AdminPanel, {
   CreateAdjustmentForm,
   executeApproveAdjustment,
   executeCreateAdjustment,
+  executeRejectAdjustment,
   RenderSection,
 } from './admin-panel';
 import {
   AuthError,
+  hasAdjustmentCreateRole,
   hasAdjustmentMutateRole,
   hasAdjustmentViewRole,
 } from './auth';
@@ -125,22 +127,21 @@ describe('INT-002-E — Admin Ledger Adjustments', () => {
     });
 
     it('5. hides Create Adjustment form/button for unauthorized roles', () => {
-      expect(hasAdjustmentMutateRole(['system_manager'])).toBe(false);
-      expect(hasAdjustmentMutateRole(['finance_employee'])).toBe(false);
-      expect(hasAdjustmentMutateRole(['order_employee'])).toBe(false);
-      expect(hasAdjustmentMutateRole(['user'])).toBe(false);
-      expect(hasAdjustmentMutateRole([])).toBe(false);
+      expect(hasAdjustmentCreateRole(['order_employee'])).toBe(false);
+      expect(hasAdjustmentCreateRole(['product_manager'])).toBe(false);
+      expect(hasAdjustmentCreateRole(['user'])).toBe(false);
+      expect(hasAdjustmentCreateRole([])).toBe(false);
 
       const html = renderToStaticMarkup(
         <AdminPanel
           initialSection="ledger-adjustments"
           initialAuthStatus="authenticated"
           initialUser={{
-            id: 'mgr-1',
-            phoneNumberE164: '+967700000002',
+            id: 'ord-1',
+            phoneNumberE164: '+967700000009',
             status: 'active',
-            referralCode: 'MGR01',
-            roles: ['system_manager'],
+            referralCode: 'ORD01',
+            roles: ['order_employee'],
           }}
         />,
       );
@@ -582,6 +583,75 @@ describe('INT-002-E — Admin Ledger Adjustments', () => {
       expect(routesJson.routes).toContainEqual({
         path: '/ledger-adjustments',
         title: 'تسويات الأستاذ العام',
+      });
+    });
+
+    it('24. allows finance_employee and system_manager to create adjustments while keeping approve/reject system_owner only', () => {
+      expect(hasAdjustmentCreateRole(['finance_employee'])).toBe(true);
+      expect(hasAdjustmentCreateRole(['system_manager'])).toBe(true);
+      expect(hasAdjustmentCreateRole(['system_owner'])).toBe(true);
+      expect(hasAdjustmentCreateRole(['order_employee'])).toBe(false);
+      expect(hasAdjustmentMutateRole(['finance_employee'])).toBe(false);
+      expect(hasAdjustmentMutateRole(['system_manager'])).toBe(false);
+      expect(hasAdjustmentMutateRole(['system_owner'])).toBe(true);
+    });
+
+    it('25. renders both Approve and Reject buttons for PENDING adjustments and hides them for REJECTED', () => {
+      const pendingHtml = renderToStaticMarkup(
+        <AdjustmentActionButtons
+          adjustment={{ id: 'adj-pending', status: 'PENDING', created_by: 'fin-1' }}
+          currentUserId="owner-1"
+          userRoles={['system_owner']}
+          onApprove={() => {}}
+          onReject={() => {}}
+        />,
+      );
+      expect(pendingHtml).toContain('اعتماد التسوية');
+      expect(pendingHtml).toContain('رفض التسوية');
+
+      const rejectedHtml = renderToStaticMarkup(
+        <AdjustmentActionButtons
+          adjustment={{ id: 'adj-rejected', status: 'REJECTED', created_by: 'fin-1' }}
+          currentUserId="owner-1"
+          userRoles={['system_owner']}
+          onApprove={() => {}}
+          onReject={() => {}}
+        />,
+      );
+      expect(rejectedHtml).toBe('');
+    });
+
+    it('26. executeRejectAdjustment sends Idempotency-Key and reason, and blocks self-rejection or short reason', async () => {
+      const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+      const mockFetcher = vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return { id: 'adj-1', status: 'REJECTED' };
+      });
+
+      await expect(
+        executeRejectAdjustment('adj-1', 'Duplicate entry', 'usr-1', 'usr-1', mockFetcher),
+      ).rejects.toThrow('لا يمكن لمنشئ التسوية رفضها بنفسه');
+
+      await expect(
+        executeRejectAdjustment('adj-1', 'no', 'owner-1', 'usr-1', mockFetcher),
+      ).rejects.toThrow('سبب الرفض إلزامي');
+
+      const res = await executeRejectAdjustment(
+        'adj-1',
+        'Invalid request amount',
+        'owner-1',
+        'usr-1',
+        mockFetcher,
+        'idem-reject-key-1',
+      );
+      expect(res.success).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toBe('/admin/ledger-adjustments/adj-1/reject');
+      expect((calls[0]!.init?.headers as Record<string, string>)['Idempotency-Key']).toBe(
+        'idem-reject-key-1',
+      );
+      expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({
+        reason: 'Invalid request amount',
       });
     });
   });

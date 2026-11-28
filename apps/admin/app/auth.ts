@@ -8,6 +8,7 @@ export const ADMIN_ROLES = [
 
 export const PRODUCT_ROLES = ['product_manager', 'system_manager', 'system_owner'] as const;
 export const ADJUSTMENT_VIEW_ROLES = ['finance_employee', 'system_manager', 'system_owner'] as const;
+export const ADJUSTMENT_CREATE_ROLES = ['finance_employee', 'system_manager', 'system_owner'] as const;
 export const ADJUSTMENT_MUTATE_ROLES = ['system_owner'] as const;
 
 export type AdminRoleKey = (typeof ADMIN_ROLES)[number];
@@ -87,6 +88,11 @@ export function hasProductRole(roles?: string[] | null): boolean {
 export function hasAdjustmentViewRole(roles?: string[] | null): boolean {
   if (!roles || !Array.isArray(roles)) return false;
   return roles.some((role) => (ADJUSTMENT_VIEW_ROLES as readonly string[]).includes(role));
+}
+
+export function hasAdjustmentCreateRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.some((role) => (ADJUSTMENT_CREATE_ROLES as readonly string[]).includes(role));
 }
 
 export function hasAdjustmentMutateRole(roles?: string[] | null): boolean {

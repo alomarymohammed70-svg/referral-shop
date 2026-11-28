@@ -73,31 +73,49 @@ suite('ledger adjustment PostgreSQL integration', () => {
     await pool.end();
   });
 
-  it('prevents self approval and applies one of concurrent approvals', async () => {
+  it('prevents self approval and applies one of concurrent approvals with idempotency', async () => {
     const admin = makeAdmin();
     const created = await admin.createAdjustment(
       { userId, amount: '10.00', direction: 'CREDIT', reason: 'integration adjustment reason' },
-      actor(userId),
+      actor(userId, ['finance_employee']),
       {},
+      'pg-create-1',
     );
-    await expect(admin.approveAdjustment(created.id, actor(userId), {})).rejects.toThrow(
-      'Creator cannot approve',
-    );
+    await expect(
+      admin.approveAdjustment(created.id, actor(userId), {}, 'pg-app-self'),
+    ).rejects.toThrow('Creator cannot approve');
+
     const results = await Promise.allSettled([
-      admin.approveAdjustment(created.id, actor(approverA), {}),
-      admin.approveAdjustment(created.id, actor(approverB), {}),
+      admin.approveAdjustment(created.id, actor(approverA), {}, 'pg-app-a'),
+      admin.approveAdjustment(created.id, actor(approverB), {}, 'pg-app-b'),
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+
+    const winnerKey = results[0].status === 'fulfilled' ? 'pg-app-a' : 'pg-app-b';
+    const winnerActor = results[0].status === 'fulfilled' ? approverA : approverB;
+    const replay = await admin.approveAdjustment(created.id, actor(winnerActor), {}, winnerKey);
+    expect(replay.status).toBe('APPLIED');
+
     const entries = await testClient!.query(
       `SELECT id FROM ledger_entries WHERE adjustment_id = $1`,
       [created.id],
     );
     expect(entries.rows).toHaveLength(1);
+    const wallet = await testClient!.query<{ available_balance: string }>(
+      `SELECT available_balance FROM wallet_accounts WHERE user_id = $1`,
+      [userId],
+    );
+    expect(wallet.rows[0]?.available_balance).toBe('10.00');
     const adjustment = await testClient!.query(
       `SELECT status FROM ledger_adjustments WHERE id = $1`,
       [created.id],
     );
     expect(adjustment.rows[0].status).toBe('APPLIED');
+
+    // APPLIED cannot be rejected
+    await expect(
+      admin.rejectAdjustment(created.id, 'Cannot reject applied', actor(approverB), {}, 'pg-rej-applied'),
+    ).rejects.toThrow('Adjustment is not pending');
 
     const list = await admin.listAdjustments(10, 0);
     const found = list.items.find((item: any) => item.id === created.id);
@@ -105,6 +123,58 @@ suite('ledger adjustment PostgreSQL integration', () => {
     expect(found.status).toBe('APPLIED');
     expect(found.user_phone).toBeDefined();
     expect(found.creator_phone).toBeDefined();
+  });
+
+  it('rejects adjustment without ledger/wallet mutation and handles concurrent approve vs reject', async () => {
+    const admin = makeAdmin();
+    const created = await admin.createAdjustment(
+      { userId, amount: '5.00', direction: 'DEBIT', reason: 'integration reject adjustment' },
+      actor(userId, ['system_manager']),
+      {},
+      'pg-create-reject',
+    );
+    const rejected = await admin.rejectAdjustment(
+      created.id,
+      'Invalid adjustment request',
+      actor(approverA),
+      {},
+      'pg-reject-1',
+    );
+    expect(rejected.status).toBe('REJECTED');
+
+    // Idempotent reject replay
+    const rejectReplay = await admin.rejectAdjustment(
+      created.id,
+      'Invalid adjustment request',
+      actor(approverA),
+      {},
+      'pg-reject-1',
+    );
+    expect(rejectReplay.status).toBe('REJECTED');
+
+    // REJECTED creates no ledger entry and cannot be approved
+    const entries = await testClient!.query(
+      `SELECT id FROM ledger_entries WHERE adjustment_id = $1`,
+      [created.id],
+    );
+    expect(entries.rows).toHaveLength(0);
+    await expect(
+      admin.approveAdjustment(created.id, actor(approverB), {}, 'pg-app-after-rej'),
+    ).rejects.toThrow('Adjustment is not pending');
+
+    // Concurrent approve vs reject
+    const raceAdj = await admin.createAdjustment(
+      { userId, amount: '2.00', direction: 'CREDIT', reason: 'integration race adjustment' },
+      actor(userId, ['finance_employee']),
+      {},
+      'pg-create-race',
+    );
+    const race = await Promise.allSettled([
+      admin.approveAdjustment(raceAdj.id, actor(approverA), {}, 'pg-race-app'),
+      admin.rejectAdjustment(raceAdj.id, 'Race rejection reason', actor(approverB), {}, 'pg-race-rej'),
+    ]);
+    expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(race.filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
 });
 
@@ -143,6 +213,6 @@ function transactionalDatabase(client: PoolClient): DatabaseService {
   } as unknown as DatabaseService;
 }
 
-function actor(id: string) {
-  return { id, roles: ['system_owner'], status: 'active' } as any;
+function actor(id: string, roles: string[] = ['system_owner']) {
+  return { id, roles, status: 'active' } as any;
 }

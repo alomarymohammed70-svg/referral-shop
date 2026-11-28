@@ -19,8 +19,9 @@ describe('Phase 9 admin controls', () => {
         REQUIRED_ROLES_KEY,
         AdminController.prototype[method as keyof AdminController],
       );
-    expect(roles('adjustment')).toEqual(['system_owner']);
+    expect(roles('adjustment')).toEqual(['finance_employee', 'system_manager', 'system_owner']);
     expect(roles('approveAdjustment')).toEqual(['system_owner']);
+    expect(roles('rejectAdjustment')).toEqual(['system_owner']);
     expect(roles('adjustments')).toContain('finance_employee');
     expect(roles('adjustments')).toContain('system_owner');
     expect(roles('adjustments')).not.toContain('user');
@@ -43,7 +44,12 @@ describe('Phase 9 admin controls', () => {
   });
 
   it('records adjustment creation without mutating ledger directly', async () => {
-    const client = { query: vi.fn().mockResolvedValue({ rows: [{ id: 'adjustment-1' }] }) };
+    const client = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: 'adjustment-1' }] }),
+    };
     const db = { transaction: vi.fn(async (callback: any) => callback(client)) };
     const audit = { record: vi.fn(), recordWithClient: vi.fn() };
     const result = await service(db, audit).createAdjustment(
@@ -55,10 +61,11 @@ describe('Phase 9 admin controls', () => {
       },
       actor,
       context,
+      'idem-create-key-1',
     );
     expect(result.id).toBe('adjustment-1');
-    expect(client.query.mock.calls[0][0]).toContain('ledger_adjustments');
-    expect(client.query.mock.calls[0][0]).not.toContain('ledger_entries');
+    expect(client.query.mock.calls[1][0]).toContain('ledger_adjustments');
+    expect(client.query.mock.calls[1][0]).not.toContain('ledger_entries');
     expect(audit.recordWithClient).toHaveBeenCalledWith(
       client,
       expect.objectContaining({ action: 'ledger_adjustment.created' }),
@@ -73,7 +80,7 @@ describe('Phase 9 admin controls', () => {
     };
     const db = { transaction: vi.fn(async (callback: any) => callback(client)) };
     await expect(
-      service(db).approveAdjustment('adjustment-1', actor, context),
+      service(db).approveAdjustment('adjustment-1', actor, context, 'idem-approve-key-1'),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(client.query).toHaveBeenCalledTimes(1);
   });
