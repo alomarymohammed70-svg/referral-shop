@@ -178,7 +178,13 @@ suite('withdrawals PostgreSQL integration', () => {
     );
     expect(entries.rows).toEqual([{ direction: 'DEBIT', count: '1' }]);
     await expect(
-      service.fail(transferred.id, { reason: 'cannot fail completed transfer' }, userId, {}),
+      service.fail(
+        transferred.id,
+        { reason: 'cannot fail completed transfer' },
+        'fail-key-after-transfer',
+        userId,
+        {},
+      ),
     ).rejects.toThrow();
     const finalBalance = await testClient!.query<{ balance: string }>(
       `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
@@ -194,6 +200,7 @@ suite('withdrawals PostgreSQL integration', () => {
     const failedResult = await service.fail(
       failed.id,
       { reason: 'transfer rejected by provider' },
+      'fail-key-valid-1',
       userId,
       {},
     );
@@ -261,6 +268,52 @@ suite('withdrawals PostgreSQL integration', () => {
         {},
       ),
     ).rejects.toThrow(ConflictException);
+  });
+
+  it('handles fail idempotency, 409 on payload mismatch, and concurrent fail with exact ledger reconciliation', async () => {
+    const service = makeService();
+    const beforeBal = await testClient!.query<{ balance: string }>(
+      `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
+      [userId],
+    );
+    const w = await service.create(createDto('10000.00'), authUser(), `w-key-p12-${randomUUID()}`, {});
+    await service.approve(w.id, userId, {});
+
+    const conc = await Promise.allSettled([
+      service.fail(w.id, { reason: 'Provider outage A' }, `fail-conc-a-${randomUUID()}`, userId, {}),
+      service.fail(w.id, { reason: 'Provider outage B' }, `fail-conc-b-${randomUUID()}`, userId, {}),
+    ]);
+    expect(conc.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const winner = conc.find((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled')!.value;
+    const winnerKey =
+      conc[0].status === 'fulfilled'
+        ? (winner as any).fail_idempotency_key
+        : undefined;
+
+    // Verify exact single compensating credit and restored wallet balance
+    const credits = await testClient!.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ledger_entries WHERE withdrawal_id = $1 AND direction = 'CREDIT'`,
+      [w.id],
+    );
+    expect(credits.rows[0]!.count).toBe('1');
+    const afterBal = await testClient!.query<{ balance: string }>(
+      `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
+      [userId],
+    );
+    expect(afterBal.rows[0]!.balance).toBe(beforeBal.rows[0]!.balance);
+
+    // Idempotent replay + different payload 409 using explicit key on a second withdrawal
+    const w2 = await service.create(createDto('10000.00'), authUser(), `w-key-p12-b-${randomUUID()}`, {});
+    await service.approve(w2.id, userId, {});
+    const explicitKey = `fail-idem-${randomUUID()}`;
+    const f1 = await service.fail(w2.id, { reason: 'Timeout at bank' }, explicitKey, userId, {});
+    const f2 = await service.fail(w2.id, { reason: 'Timeout at bank' }, explicitKey, userId, {});
+    expect(f2.id).toBe(f1.id);
+    expect(f2.status).toBe('FAILED');
+    await expect(
+      service.fail(w2.id, { reason: 'Different reason' }, explicitKey, userId, {}),
+    ).rejects.toThrow(ConflictException);
+    void winnerKey;
   });
 });
 

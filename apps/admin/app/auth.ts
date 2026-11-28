@@ -10,6 +10,7 @@ export const PRODUCT_ROLES = ['product_manager', 'system_manager', 'system_owner
 export const ADJUSTMENT_VIEW_ROLES = ['finance_employee', 'system_manager', 'system_owner'] as const;
 export const ADJUSTMENT_CREATE_ROLES = ['finance_employee', 'system_manager', 'system_owner'] as const;
 export const ADJUSTMENT_MUTATE_ROLES = ['system_owner'] as const;
+export const WITHDRAWAL_MANAGE_ROLES = ['finance_employee', 'system_manager', 'system_owner'] as const;
 
 export type AdminRoleKey = (typeof ADMIN_ROLES)[number];
 export type ProductRoleKey = (typeof PRODUCT_ROLES)[number];
@@ -98,6 +99,11 @@ export function hasAdjustmentCreateRole(roles?: string[] | null): boolean {
 export function hasAdjustmentMutateRole(roles?: string[] | null): boolean {
   if (!roles || !Array.isArray(roles)) return false;
   return roles.some((role) => (ADJUSTMENT_MUTATE_ROLES as readonly string[]).includes(role));
+}
+
+export function hasWithdrawalManageRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.some((role) => (WITHDRAWAL_MANAGE_ROLES as readonly string[]).includes(role));
 }
 
 export const YEMEN_COUNTRY_CODE = '+967';

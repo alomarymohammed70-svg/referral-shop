@@ -65,6 +65,8 @@ type WithdrawalRow = {
   request_fingerprint: string;
   transfer_idempotency_key: string | null;
   transfer_request_fingerprint: string | null;
+  fail_idempotency_key?: string | null;
+  fail_request_fingerprint?: string | null;
   transfer_reference: string | null;
   failure_reason: string | null;
   rejection_reason: string | null;
@@ -241,6 +243,19 @@ export class WithdrawalService {
       .then((result) => result.rows.map(mapWithdrawal));
   }
 
+  async getAdmin(withdrawalId: string): Promise<WithdrawalRecord> {
+    const result = await this.database.query<WithdrawalRow>(
+      `SELECT w.*, u.phone_number_e164
+       FROM withdrawals w
+       JOIN users u ON u.id = w.user_id
+       WHERE w.id = $1`,
+      [withdrawalId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new NotFoundException('Withdrawal not found');
+    return mapWithdrawal(row);
+  }
+
   approve(
     withdrawalId: string,
     actorUserId: string,
@@ -294,22 +309,39 @@ export class WithdrawalService {
     );
   }
 
-  fail(
+  async fail(
     withdrawalId: string,
     dto: FailWithdrawalDto,
+    idempotencyKey: string | undefined,
     actorUserId: string,
     context: RequestContext,
   ): Promise<WithdrawalRecord> {
+    const reason = dto.reason?.trim() ?? '';
+    if (reason.length < 5) {
+      throw new BadRequestException('Failure reason must be at least 5 characters');
+    }
+    const key = normalizeKey(idempotencyKey);
+    const fingerprint = hash({ reason });
     // FAILED means the transfer did not complete; only then is the reservation released.
     // A completed transfer must remain TRANSFERRED and requires a future reversal workflow.
-    return this.releaseReservation(
-      withdrawalId,
-      'APPROVED',
-      actorUserId,
-      dto.reason.trim(),
-      'FAILED',
-      context,
-    );
+    try {
+      return await this.releaseReservation(
+        withdrawalId,
+        'APPROVED',
+        actorUserId,
+        reason,
+        'FAILED',
+        context,
+        { key, fingerprint },
+      );
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException(
+          'Fail idempotency key was already used for another withdrawal',
+        );
+      }
+      throw error;
+    }
   }
 
   async confirmTransfer(
@@ -394,13 +426,38 @@ export class WithdrawalService {
     reason: string,
     finalStatus: 'REJECTED' | 'FAILED',
     context: RequestContext,
+    idempotency?: { key: string; fingerprint: string },
   ): Promise<WithdrawalRecord> {
     return this.database.transaction(async (client) => {
       const row = await this.lockWithdrawal(client, withdrawalId);
+      if (finalStatus === 'FAILED' && idempotency && row.status === 'FAILED') {
+        if (
+          row.fail_idempotency_key !== idempotency.key ||
+          row.fail_request_fingerprint !== idempotency.fingerprint
+        ) {
+          throw new ConflictException(
+            'Fail idempotency key was reused with a different payload',
+          );
+        }
+        return mapWithdrawal(row);
+      }
       if (row.status !== expectedStatus) {
         throw new ConflictException(
           `Cannot ${finalStatus.toLowerCase()} withdrawal from ${row.status}`,
         );
+      }
+      if (finalStatus === 'FAILED' && idempotency) {
+        const reusedElsewhere = await client.query<{ id: string }>(
+          `SELECT id FROM withdrawals
+           WHERE fail_idempotency_key = $1 AND id <> $2
+           LIMIT 1`,
+          [idempotency.key, withdrawalId],
+        );
+        if (reusedElsewhere.rows[0]) {
+          throw new ConflictException(
+            'Fail idempotency key was already used for another withdrawal',
+          );
+        }
       }
       await this.assertReservation(client, row.id);
       // Rejection/failed transfer releases the reservation with a compensating CREDIT.
@@ -433,9 +490,17 @@ export class WithdrawalService {
             }
           : {
               query: `UPDATE withdrawals
-         SET status = $2, failed_at = now(), failure_reason = $3, updated_at = now()
-         WHERE id = $1 AND status = $4 RETURNING *`,
-              values: [withdrawalId, finalStatus, reason, expectedStatus],
+         SET status = $2, failed_at = now(), failure_reason = $3,
+             fail_idempotency_key = $4, fail_request_fingerprint = $5, updated_at = now()
+         WHERE id = $1 AND status = $6 RETURNING *`,
+              values: [
+                withdrawalId,
+                finalStatus,
+                reason,
+                idempotency?.key ?? null,
+                idempotency?.fingerprint ?? null,
+                expectedStatus,
+              ],
             };
       const updated = await client.query<WithdrawalRow>(update.query, update.values);
       await this.audit.recordWithClient(client, {

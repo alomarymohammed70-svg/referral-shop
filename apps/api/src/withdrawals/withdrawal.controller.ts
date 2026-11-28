@@ -55,6 +55,11 @@ export class WithdrawalAdminController {
     return this.withdrawals.listAdmin();
   }
 
+  @Get(':id')
+  getOne(@Param('id') id: string) {
+    return this.withdrawals.getAdmin(id);
+  }
+
   @Post(':id/approve')
   approve(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
     return this.withdrawals.approve(id, request.user!.id, context(request));
@@ -89,9 +94,10 @@ export class WithdrawalAdminController {
   fail(
     @Param('id') id: string,
     @Body() dto: FailWithdrawalDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.withdrawals.fail(id, dto, request.user!.id, context(request));
+    return this.withdrawals.fail(id, dto, idempotencyKey, request.user!.id, context(request));
   }
 }
 

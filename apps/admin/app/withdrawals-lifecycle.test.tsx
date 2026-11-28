@@ -6,6 +6,7 @@ import {
   executeWithdrawalLifecycleAction,
   RenderSection,
   WithdrawalActionButtons,
+  WithdrawalDetailsPanel,
   WithdrawalTransferIdempotencyStore,
 } from './admin-panel';
 import { AuthError } from './auth';
@@ -321,7 +322,7 @@ describe('INT-002-C — Admin Withdrawals Lifecycle Actions', () => {
 
       const key = capturedHeaders['Idempotency-Key'];
       expect(typeof key).toBe('string');
-      expect(key.trim().length).toBeGreaterThan(8);
+      expect((key ?? '').trim().length).toBeGreaterThan(8);
       expect(capturedUrl).not.toContain(key);
       expect(capturedBody).not.toContain(key);
     });
@@ -385,6 +386,121 @@ describe('INT-002-C — Admin Withdrawals Lifecycle Actions', () => {
       expect(res.success).toBe(true);
       expect(sentKeys).toHaveLength(2);
       expect(sentKeys[0]).toBe(sentKeys[1]);
+    });
+  });
+
+  describe('18-22. P1-2 Withdrawal Fail Action & Details UI', () => {
+    it('18. shows Fail button ONLY for APPROVED status and hides actions when canManage is false', () => {
+      const approvedHtml = renderToStaticMarkup(
+        <WithdrawalActionButtons
+          withdrawal={{ id: 'wd-app', status: 'APPROVED' }}
+          canManage={true}
+          onDetails={() => {}}
+          onAction={() => {}}
+        />,
+      );
+      expect(approvedHtml).toContain('التفاصيل');
+      expect(approvedHtml).toContain('تأكيد التحويل');
+      expect(approvedHtml).toContain('فشل التحويل');
+
+      for (const status of ['PENDING', 'REJECTED', 'TRANSFERRED', 'FAILED']) {
+        const html = renderToStaticMarkup(
+          <WithdrawalActionButtons
+            withdrawal={{ id: `wd-${status}`, status }}
+            canManage={true}
+            onDetails={() => {}}
+            onAction={() => {}}
+          />,
+        );
+        expect(html).toContain('التفاصيل');
+        expect(html).not.toContain('فشل التحويل');
+      }
+
+      const unauthorizedHtml = renderToStaticMarkup(
+        <WithdrawalActionButtons
+          withdrawal={{ id: 'wd-unauth', status: 'APPROVED' }}
+          canManage={false}
+          onDetails={() => {}}
+          onAction={() => {}}
+        />,
+      );
+      expect(unauthorizedHtml).not.toContain('فشل التحويل');
+      expect(unauthorizedHtml).not.toContain('تأكيد التحويل');
+    });
+
+    it('19. renders WithdrawalDetailsPanel with all fields and payoutDetailsSnapshot only when authorized', () => {
+      const withdrawal = {
+        id: 'wd-det-1',
+        withdrawalNumber: 'WD-DET-100',
+        userId: 'user-1',
+        phoneNumber: '+967700000001',
+        amount: '25000.00',
+        currency: 'YER',
+        fee: '0.00',
+        netAmount: '25000.00',
+        method: 'BANK_TRANSFER',
+        status: 'FAILED',
+        requestedAt: '2026-11-28T10:00:00.000Z',
+        approvedAt: '2026-11-28T10:05:00.000Z',
+        rejectedAt: null,
+        transferredAt: null,
+        failedAt: '2026-11-28T10:10:00.000Z',
+        failureReason: 'Bank account closed',
+        rejectionReason: null,
+        payoutDetailsSnapshot: {
+          bankName: 'Kuraimi Bank',
+          accountHolderName: 'Ali Saleh',
+          accountNumber: '123456789',
+        },
+      };
+
+      const authorizedHtml = renderToStaticMarkup(
+        <WithdrawalDetailsPanel withdrawal={withdrawal} canViewPayout={true} onClose={() => {}} />,
+      );
+      expect(authorizedHtml).toContain('WD-DET-100');
+      expect(authorizedHtml).toContain('25000.00 YER');
+      expect(authorizedHtml).toContain('Bank account closed');
+      expect(authorizedHtml).toContain('Kuraimi Bank');
+      expect(authorizedHtml).toContain('123456789');
+
+      const restrictedHtml = renderToStaticMarkup(
+        <WithdrawalDetailsPanel withdrawal={withdrawal} canViewPayout={false} />,
+      );
+      expect(restrictedHtml).toContain('WD-DET-100');
+      expect(restrictedHtml).not.toContain('Kuraimi Bank');
+      expect(restrictedHtml).not.toContain('123456789');
+    });
+
+    it('20. executeWithdrawalLifecycleAction validates fail reason and sends Idempotency-Key', async () => {
+      await expect(
+        executeWithdrawalLifecycleAction('wd-1', 'fail', { reason: 'no' }, api),
+      ).rejects.toThrow('سبب فشل التحويل إلزامي');
+
+      let capturedUrl = '';
+      let capturedBody = '';
+      let capturedHeaders: Record<string, string> = {};
+      globalThis.fetch = vi.fn().mockImplementation((url, init) => {
+        capturedUrl = String(url);
+        capturedBody = String(init?.body ?? '');
+        capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'wd-1', status: 'FAILED' }),
+        });
+      });
+
+      const res = await executeWithdrawalLifecycleAction(
+        'wd-1',
+        'fail',
+        { reason: 'Beneficiary account frozen', idempotencyKey: 'fail-ui-key-1' },
+        api,
+      );
+      expect(res.success).toBe(true);
+      expect(res.message).toBe('تم تسجيل فشل التحويل وإرجاع الرصيد للمحفظة بنجاح');
+      expect(capturedUrl).toContain('/admin/withdrawals/wd-1/fail');
+      expect(capturedHeaders['Idempotency-Key']).toBe('fail-ui-key-1');
+      expect(JSON.parse(capturedBody)).toEqual({ reason: 'Beneficiary account frozen' });
     });
   });
 });

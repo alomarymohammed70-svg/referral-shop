@@ -6,6 +6,7 @@ import {
   IsDecimal,
   IsNotEmpty,
   MaxLength,
+  MinLength,
 } from 'class-validator';
 
 export const withdrawalMethods = ['BANK_TRANSFER', 'EXCHANGE', 'E_WALLET'] as const;
@@ -33,6 +34,7 @@ export class RejectWithdrawalDto {
 export class FailWithdrawalDto {
   @IsString()
   @IsNotEmpty()
+  @MinLength(5)
   @MaxLength(2_000)
   reason!: string;
 }

@@ -12,6 +12,7 @@ import {
   hasAdjustmentViewRole,
   hasAdjustmentCreateRole,
   hasAdjustmentMutateRole,
+  hasWithdrawalManageRole,
   logoutAdmin,
 } from './auth';
 
@@ -75,6 +76,7 @@ export default function AdminPanel({
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [showCreateProduct, setShowCreateProduct] = useState(false);
   const [showCreateAdjustment, setShowCreateAdjustment] = useState(false);
+  const [selectedWithdrawal, setSelectedWithdrawal] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const pendingTransferKeysRef = useRef(new WithdrawalTransferIdempotencyStore());
@@ -268,7 +270,7 @@ export default function AdminPanel({
 
   async function handleWithdrawalAction(
     id: string,
-    action: 'approve' | 'reject' | 'confirm-transfer',
+    action: 'approve' | 'reject' | 'confirm-transfer' | 'fail',
     providedPayload?: {
       reason?: string;
       transferReference?: string;
@@ -294,6 +296,35 @@ export default function AdminPanel({
         setError('سبب الرفض إلزامي لإتمام العملية');
         return;
       }
+    }
+
+    if (action === 'fail') {
+      if (!payload?.reason) {
+        const input =
+          typeof window !== 'undefined' && typeof window.prompt === 'function'
+            ? window.prompt('يرجى إدخال سبب فشل التحويل (5 أحرف على الأقل):')
+            : null;
+        if (input === null) return;
+        if (!input.trim() || input.trim().length < 5) {
+          setError('سبب فشل التحويل إلزامي ويجب ألا يقل عن 5 أحرف');
+          return;
+        }
+        payload = { ...payload, reason: input.trim() };
+      } else if (payload.reason.trim().length < 5) {
+        setError('سبب فشل التحويل إلزامي ويجب ألا يقل عن 5 أحرف');
+        return;
+      }
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm('هل أنت متأكد من تسجيل فشل التحويل وإرجاع الرصيد إلى محفظة المستخدم؟')
+      ) {
+        return;
+      }
+      const key =
+        payload.idempotencyKey?.trim() ||
+        pendingTransferKeysRef.current.getOrCreateKey(`${id}:fail`, payload.reason);
+      payload = { ...payload, idempotencyKey: key };
     }
 
     if (action === 'confirm-transfer') {
@@ -326,8 +357,11 @@ export default function AdminPanel({
       const res = await executeWithdrawalLifecycleAction(id, action, payload, api);
       if (action === 'confirm-transfer') {
         pendingTransferKeysRef.current.clear(id);
+      } else if (action === 'fail') {
+        pendingTransferKeysRef.current.clear(`${id}:fail`);
       }
       setSuccessMessage(res.message);
+      setSelectedWithdrawal(null);
       await load('withdrawals');
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
@@ -770,6 +804,8 @@ export default function AdminPanel({
               onRead={markRead}
               onOrderAction={handleOrderAction}
               onWithdrawalAction={handleWithdrawalAction}
+              selectedWithdrawal={selectedWithdrawal}
+              onSelectWithdrawal={setSelectedWithdrawal}
               onProductAction={handleProductAction}
               onAdjustmentApprove={handleApproveAdjustment}
               onAdjustmentReject={handleRejectAdjustment}
@@ -791,6 +827,8 @@ export function RenderSection({
   onRead,
   onOrderAction,
   onWithdrawalAction,
+  selectedWithdrawal,
+  onSelectWithdrawal,
   onProductAction,
   onAdjustmentApprove,
   onAdjustmentReject,
@@ -803,7 +841,9 @@ export function RenderSection({
   onUserStatus: (id: string, status: 'active' | 'suspended') => void;
   onRead: (id: string) => void;
   onOrderAction?: ((id: string, action: 'approve' | 'reject' | 'complete' | 'cancel') => void) | undefined;
-  onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer') => void) | undefined;
+  onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer' | 'fail') => void) | undefined;
+  selectedWithdrawal?: any | null | undefined;
+  onSelectWithdrawal?: ((withdrawal: any | null) => void) | undefined;
   onProductAction?: ((id: string, action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status', row?: any) => void) | undefined;
   onAdjustmentApprove?: ((id: string, creatorId?: string | undefined) => void) | undefined;
   onAdjustmentReject?: ((id: string, creatorId?: string | undefined) => void) | undefined;
@@ -916,22 +956,34 @@ export function RenderSection({
         />
       </Panel>
     );
-  if (section === 'withdrawals')
+  if (section === 'withdrawals') {
+    const canManageWithdrawals =
+      !currentUser?.roles || hasWithdrawalManageRole(currentUser.roles);
     return (
       <Panel title={sectionsLabel(section)}>
+        {selectedWithdrawal && (
+          <WithdrawalDetailsPanel
+            withdrawal={selectedWithdrawal}
+            canViewPayout={canManageWithdrawals}
+            onClose={() => onSelectWithdrawal?.(null)}
+          />
+        )}
         <Table
           rows={pagedRows}
           columns={['withdrawalNumber', 'phoneNumber', 'amount', 'method', 'status', 'requestedAt']}
           action={(row: any) => (
             <WithdrawalActionButtons
               withdrawal={row}
+              canManage={canManageWithdrawals}
               disabled={actionLoadingId === row.id}
+              onDetails={() => onSelectWithdrawal?.(row)}
               onAction={(action) => onWithdrawalAction?.(row.id, action)}
             />
           )}
         />
       </Panel>
     );
+  }
   if (section === 'products')
     return (
       <Panel title={sectionsLabel(section)}>
@@ -1124,59 +1176,159 @@ export async function executeOrderLifecycleAction(
   return { success: true, message: messages[action] ?? 'تم تنفيذ العملية بنجاح' };
 }
 
+export function WithdrawalDetailsPanel({
+  withdrawal,
+  canViewPayout = false,
+  onClose,
+}: {
+  withdrawal: any;
+  canViewPayout?: boolean;
+  onClose?: () => void;
+}) {
+  if (!withdrawal) return null;
+  const payoutEntries =
+    canViewPayout &&
+    withdrawal.payoutDetailsSnapshot &&
+    typeof withdrawal.payoutDetailsSnapshot === 'object'
+      ? Object.entries(withdrawal.payoutDetailsSnapshot as Record<string, unknown>)
+      : [];
+
+  return (
+    <div
+      className="panel"
+      style={{ padding: 20, marginBottom: 20, border: '1px solid #36b8a4' }}
+      data-testid="withdrawal-details-panel"
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+        <h3 style={{ margin: 0, color: '#101b31' }}>
+          تفاصيل السحب: {withdrawal.withdrawalNumber}
+        </h3>
+        {onClose && (
+          <button type="button" className="order-btn order-btn-cancel" onClick={onClose}>
+            إغلاق
+          </button>
+        )}
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+        <div><strong>رقم السحب:</strong> {String(withdrawal.withdrawalNumber ?? '—')}</div>
+        <div><strong>المستخدم:</strong> <span dir="ltr">{String(withdrawal.phoneNumber ?? withdrawal.userId ?? '—')}</span></div>
+        <div><strong>المبلغ:</strong> {String(withdrawal.amount ?? '—')} {String(withdrawal.currency ?? 'YER')}</div>
+        <div><strong>الرسوم:</strong> {String(withdrawal.fee ?? '0.00')} {String(withdrawal.currency ?? 'YER')}</div>
+        <div><strong>الصافي:</strong> {String(withdrawal.netAmount ?? '—')} {String(withdrawal.currency ?? 'YER')}</div>
+        <div><strong>الطريقة:</strong> {String(withdrawal.method ?? '—')}</div>
+        <div><strong>الحالة:</strong> {String(withdrawal.status ?? '—')}</div>
+        <div><strong>تاريخ الطلب:</strong> {String(withdrawal.requestedAt ?? '—')}</div>
+        <div><strong>تاريخ الاعتماد:</strong> {String(withdrawal.approvedAt ?? '—')}</div>
+        <div><strong>تاريخ الرفض:</strong> {String(withdrawal.rejectedAt ?? '—')}</div>
+        <div><strong>تاريخ التحويل:</strong> {String(withdrawal.transferredAt ?? '—')}</div>
+        <div><strong>تاريخ الفشل:</strong> {String(withdrawal.failedAt ?? '—')}</div>
+        {withdrawal.transferReference && (
+          <div><strong>مرجع التحويل:</strong> <span dir="ltr">{String(withdrawal.transferReference)}</span></div>
+        )}
+        {withdrawal.rejectionReason && (
+          <div><strong>سبب الرفض:</strong> {String(withdrawal.rejectionReason)}</div>
+        )}
+        {withdrawal.failureReason && (
+          <div><strong>سبب الفشل:</strong> {String(withdrawal.failureReason)}</div>
+        )}
+      </div>
+
+      {canViewPayout && payoutEntries.length > 0 && (
+        <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #edf0f5' }}>
+          <strong style={{ display: 'block', marginBottom: 8 }}>بيانات الصرف (Payout Snapshot):</strong>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8 }}>
+            {payoutEntries.map(([key, val]) => (
+              <div key={key}>
+                <strong>{key}:</strong> <span dir="ltr">{String(val ?? '—')}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WithdrawalActionButtons({
   withdrawal,
+  canManage = true,
   disabled = false,
+  onDetails,
   onAction,
 }: {
   withdrawal: any;
+  canManage?: boolean;
   disabled?: boolean;
-  onAction?: (action: 'approve' | 'reject' | 'confirm-transfer') => void;
+  onDetails?: () => void;
+  onAction?: (action: 'approve' | 'reject' | 'confirm-transfer' | 'fail') => void;
 }) {
   const status = String(withdrawal?.status || '').toUpperCase();
+  const hasActions = canManage && (status === 'PENDING' || status === 'APPROVED');
 
-  if (status === 'PENDING') {
-    return (
-      <div className="order-actions">
-        <button
-          type="button"
-          className="order-btn order-btn-approve"
-          disabled={disabled}
-          onClick={() => onAction?.('approve')}
-          title="اعتماد السحب"
-        >
-          {disabled ? 'جارٍ…' : 'اعتماد السحب'}
-        </button>
-        <button
-          type="button"
-          className="order-btn order-btn-reject"
-          disabled={disabled}
-          onClick={() => onAction?.('reject')}
-          title="رفض السحب"
-        >
-          {disabled ? 'جارٍ…' : 'رفض السحب'}
-        </button>
-      </div>
-    );
+  if (!onDetails && !hasActions) {
+    return null;
   }
 
-  if (status === 'APPROVED') {
-    return (
-      <div className="order-actions">
+  return (
+    <div className="order-actions">
+      {onDetails && (
         <button
           type="button"
-          className="order-btn order-btn-complete"
+          className="link"
           disabled={disabled}
-          onClick={() => onAction?.('confirm-transfer')}
-          title="تأكيد التحويل"
+          onClick={onDetails}
+          title="عرض تفاصيل السحب"
         >
-          {disabled ? 'جارٍ…' : 'تأكيد التحويل'}
+          التفاصيل
         </button>
-      </div>
-    );
-  }
-
-  return null;
+      )}
+      {canManage && status === 'PENDING' && (
+        <>
+          <button
+            type="button"
+            className="order-btn order-btn-approve"
+            disabled={disabled}
+            onClick={() => onAction?.('approve')}
+            title="اعتماد السحب"
+          >
+            {disabled ? 'جارٍ…' : 'اعتماد السحب'}
+          </button>
+          <button
+            type="button"
+            className="order-btn order-btn-reject"
+            disabled={disabled}
+            onClick={() => onAction?.('reject')}
+            title="رفض السحب"
+          >
+            {disabled ? 'جارٍ…' : 'رفض السحب'}
+          </button>
+        </>
+      )}
+      {canManage && status === 'APPROVED' && (
+        <>
+          <button
+            type="button"
+            className="order-btn order-btn-complete"
+            disabled={disabled}
+            onClick={() => onAction?.('confirm-transfer')}
+            title="تأكيد التحويل"
+          >
+            {disabled ? 'جارٍ…' : 'تأكيد التحويل'}
+          </button>
+          <button
+            type="button"
+            className="order-btn order-btn-reject"
+            disabled={disabled}
+            onClick={() => onAction?.('fail')}
+            title="تسجيل فشل التحويل وإرجاع الرصيد"
+          >
+            {disabled ? 'جارٍ…' : 'فشل التحويل'}
+          </button>
+        </>
+      )}
+    </div>
+  );
 }
 
 export function generateIdempotencyKey(): string {
@@ -1219,7 +1371,7 @@ export class WithdrawalTransferIdempotencyStore {
 
 export async function executeWithdrawalLifecycleAction(
   withdrawalId: string,
-  action: 'approve' | 'reject' | 'confirm-transfer',
+  action: 'approve' | 'reject' | 'confirm-transfer' | 'fail',
   payload?: {
     reason?: string;
     transferReference?: string;
@@ -1232,6 +1384,11 @@ export async function executeWithdrawalLifecycleAction(
       throw new Error('سبب الرفض إلزامي');
     }
   }
+  if (action === 'fail') {
+    if (!payload?.reason || payload.reason.trim().length < 5) {
+      throw new Error('سبب فشل التحويل إلزامي ويجب ألا يقل عن 5 أحرف');
+    }
+  }
 
   const endpoint = `/admin/withdrawals/${withdrawalId}/${action}`;
   const init: RequestInit = {
@@ -1240,6 +1397,13 @@ export async function executeWithdrawalLifecycleAction(
 
   if (action === 'reject') {
     init.body = JSON.stringify({ reason: payload!.reason!.trim() });
+  } else if (action === 'fail') {
+    init.body = JSON.stringify({ reason: payload!.reason!.trim() });
+    const idempotencyKey =
+      payload?.idempotencyKey?.trim() || generateIdempotencyKey();
+    init.headers = {
+      'Idempotency-Key': idempotencyKey,
+    };
   } else if (action === 'confirm-transfer') {
     const body: Record<string, string> = {};
     if (payload?.transferReference?.trim()) {
@@ -1259,6 +1423,7 @@ export async function executeWithdrawalLifecycleAction(
     approve: 'تم اعتماد السحب بنجاح',
     reject: 'تم رفض السحب بنجاح',
     'confirm-transfer': 'تم تأكيد تحويل السحب بنجاح',
+    fail: 'تم تسجيل فشل التحويل وإرجاع الرصيد للمحفظة بنجاح',
   };
 
   return { success: true, message: messages[action] ?? 'تم تنفيذ العملية بنجاح' };
