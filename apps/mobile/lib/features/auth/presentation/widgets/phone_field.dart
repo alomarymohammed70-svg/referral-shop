@@ -16,6 +16,8 @@ class PhoneField extends StatelessWidget {
     this.initialValue,
   });
 
+  static const String countryDialCode = '+967';
+
   final TextEditingController? controller;
   final String? Function(String?)? validator;
   final void Function(String)? onChanged;
@@ -25,14 +27,24 @@ class PhoneField extends StatelessWidget {
   final bool autofocus;
   final String? initialValue;
 
+  static String toE164(String localNumber) {
+    final cleaned = localNumber.trim().replaceAll(RegExp(r'[\s-]'), '');
+    return '$countryDialCode$cleaned';
+  }
+
   static String? defaultValidator(String? value) {
     if (value == null || value.trim().isEmpty) {
       return 'يرجى إدخال رقم الهاتف';
     }
     final cleaned = value.trim().replaceAll(RegExp(r'[\s-]'), '');
-    final e164Regex = RegExp(r'^\+?[1-9]\d{7,14}$');
-    if (!e164Regex.hasMatch(cleaned)) {
-      return 'يرجى إدخال رقم هاتف صالح بصيغة E.164 (مثال: +9677XXXXXXXX)';
+    if (cleaned.contains('+') ||
+        cleaned.startsWith('967') ||
+        cleaned.startsWith('00967')) {
+      return 'أدخل الرقم المحلي فقط بدون رمز الدولة (+967)';
+    }
+    final localYemenRegex = RegExp(r'^[1-9]\d{7,8}$');
+    if (!localYemenRegex.hasMatch(cleaned)) {
+      return 'يرجى إدخال رقم هاتف يمني محلي صالح (مثال: 700000001)';
     }
     return null;
   }
@@ -50,28 +62,58 @@ class PhoneField extends StatelessWidget {
               ),
         ),
         const SizedBox(height: 8),
-        TextFormField(
-          controller: controller,
-          initialValue: initialValue,
-          focusNode: focusNode,
-          enabled: enabled,
-          autofocus: autofocus,
-          keyboardType: TextInputType.phone,
+        Directionality(
           textDirection: TextDirection.ltr,
-          textAlign: TextAlign.start,
-          autofillHints: const [AutofillHints.telephoneNumber],
-          inputFormatters: [
-            FilteringTextInputFormatter.allow(RegExp(r'[0-9+\s-]')),
-            LengthLimitingTextInputFormatter(20),
-          ],
-          decoration: const InputDecoration(
-            hintText: '+9677XXXXXXXX',
-            hintTextDirection: TextDirection.ltr,
-            prefixIcon: Icon(Icons.phone_outlined),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                height: 56,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.border),
+                ),
+                alignment: Alignment.center,
+                child: const Text(
+                  countryDialCode,
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextFormField(
+                  controller: controller,
+                  initialValue: initialValue,
+                  focusNode: focusNode,
+                  enabled: enabled,
+                  autofocus: autofocus,
+                  keyboardType: TextInputType.number,
+                  textDirection: TextDirection.ltr,
+                  textAlign: TextAlign.start,
+                  autofillHints: const [AutofillHints.telephoneNumberNational],
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(9),
+                  ],
+                  decoration: const InputDecoration(
+                    hintText: '700000001',
+                    hintTextDirection: TextDirection.ltr,
+                    prefixIcon: Icon(Icons.phone_outlined),
+                  ),
+                  validator: validator ?? defaultValidator,
+                  onChanged: onChanged,
+                  onFieldSubmitted: onFieldSubmitted,
+                ),
+              ),
+            ],
           ),
-          validator: validator ?? defaultValidator,
-          onChanged: onChanged,
-          onFieldSubmitted: onFieldSubmitted,
         ),
       ],
     );

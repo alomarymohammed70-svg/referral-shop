@@ -116,7 +116,7 @@ void main() {
       await tester.pumpWidget(createTestApp());
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -128,7 +128,7 @@ void main() {
       await tester.pumpWidget(createTestApp());
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -144,7 +144,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Step 1: Phone
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -166,7 +166,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Advance to step 3
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -187,7 +187,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Advance to step 3
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -223,7 +223,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Advance to step 3
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -261,7 +261,7 @@ void main() {
       expect(find.byType(RegistrationPage), findsOneWidget);
 
       // Step 1: Phone
-      await tester.enterText(find.byType(PhoneField), '+967700000001');
+      await tester.enterText(find.byType(PhoneField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -292,7 +292,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Advance to step 3
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 
@@ -326,7 +326,7 @@ void main() {
       await tester.pumpWidget(createTestApp());
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byType(TextFormField), '+967700000001');
+      await tester.enterText(find.byType(TextFormField), '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'إرسال رمز التحقق'));
       await tester.pumpAndSettle();
 

@@ -1,7 +1,13 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { getCurrentUser, hasAdminRole, loginAdmin } from '../auth';
+import {
+  getCurrentUser,
+  hasAdminRole,
+  loginAdmin,
+  normalizeYemenLocalPhone,
+  sanitizeLocalPhoneInput,
+} from '../auth';
 
 export interface LoginViewProps {
   initialChecking?: boolean;
@@ -44,10 +50,17 @@ export function LoginView({
       setError('يرجى إدخال رقم الهاتف وكلمة المرور');
       return;
     }
+    let e164Phone: string;
+    try {
+      e164Phone = normalizeYemenLocalPhone(phoneNumber);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'يرجى إدخال رقم هاتف يمني محلي صالح');
+      return;
+    }
     setLoading(true);
     setError('');
     try {
-      await loginAdmin(phoneNumber, password);
+      await loginAdmin(e164Phone, password);
       if (typeof window !== 'undefined') {
         window.location.href = '/dashboard';
       }
@@ -89,18 +102,25 @@ export function LoginView({
 
         <form onSubmit={handleSubmit} className="login-form">
           <div className="form-group">
-            <label htmlFor="phoneNumber">رقم الهاتف (E.164)</label>
-            <input
-              id="phoneNumber"
-              type="tel"
-              dir="ltr"
-              value={phoneNumber}
-              onChange={(e) => setPhoneNumber(e.target.value)}
-              placeholder="+967700000001"
-              autoComplete="username"
-              required
-              disabled={loading}
-            />
+            <label htmlFor="phoneNumber">رقم الهاتف</label>
+            <div className="phone-input-group" dir="ltr">
+              <span className="phone-prefix" aria-hidden="true">
+                +967
+              </span>
+              <input
+                id="phoneNumber"
+                type="tel"
+                inputMode="numeric"
+                dir="ltr"
+                maxLength={9}
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(sanitizeLocalPhoneInput(e.target.value))}
+                placeholder="700000001"
+                autoComplete="tel-national"
+                required
+                disabled={loading}
+              />
+            </div>
           </div>
 
           <div className="form-group">

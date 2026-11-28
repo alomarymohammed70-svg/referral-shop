@@ -415,6 +415,31 @@ td {
   background: #fde2e2;
   border-color: #fca5a5;
 }
+.phone-input-group {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid #d5dce7;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #fff;
+}
+.phone-prefix {
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: #f5f7fb;
+  border-right: 1px solid #d5dce7;
+  color: #101b31;
+  font-weight: 700;
+  font-size: 0.92rem;
+  user-select: none;
+}
+.phone-input-group input {
+  border: 0 !important;
+  border-radius: 0 !important;
+  flex: 1;
+  min-width: 0;
+}
 @media (max-width: 800px) {
   .sidebar {
     position: static;

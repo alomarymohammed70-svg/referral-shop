@@ -94,6 +94,26 @@ export function hasAdjustmentMutateRole(roles?: string[] | null): boolean {
   return roles.some((role) => (ADJUSTMENT_MUTATE_ROLES as readonly string[]).includes(role));
 }
 
+export const YEMEN_COUNTRY_CODE = '+967';
+
+export function sanitizeLocalPhoneInput(raw: string): string {
+  return raw.replace(/\D/g, '').slice(0, 9);
+}
+
+export function normalizeYemenLocalPhone(localNumber: string): string {
+  const cleaned = localNumber.trim().replace(/[\s-]/g, '');
+  if (!cleaned) {
+    throw new Error('يرجى إدخال رقم الهاتف');
+  }
+  if (cleaned.includes('+') || cleaned.startsWith('967') || cleaned.startsWith('00967')) {
+    throw new Error('أدخل الرقم المحلي فقط بدون رمز الدولة (+967)');
+  }
+  if (!/^[1-9]\d{7,8}$/.test(cleaned)) {
+    throw new Error('يرجى إدخال رقم هاتف يمني محلي صالح (مثال: 700000001)');
+  }
+  return `${YEMEN_COUNTRY_CODE}${cleaned}`;
+}
+
 export function formatRoleLabels(roles?: string[] | null): string {
   if (!roles || !roles.length) return 'بدون دور';
   return roles.map((r) => ROLE_LABELS[r] ?? r).join('، ');

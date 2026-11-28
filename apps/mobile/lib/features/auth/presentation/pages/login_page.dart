@@ -34,7 +34,7 @@ class _LoginPageState extends State<LoginPage> {
       return;
     }
 
-    final phone = _phoneController.text.trim();
+    final phone = PhoneField.toE164(_phoneController.text);
 
     Navigator.of(context).push(
       MaterialPageRoute<void>(

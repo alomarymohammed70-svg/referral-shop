@@ -73,7 +73,7 @@ class _RegistrationPageState extends ConsumerState<RegistrationPage> {
 
     if (_phoneFormKey.currentState?.validate() != true) return;
 
-    final phone = _phoneController.text.trim();
+    final phone = PhoneField.toE164(_phoneController.text);
     final success = await ref
         .read(registrationControllerProvider.notifier)
         .requestOtp(phone);
@@ -95,7 +95,7 @@ class _RegistrationPageState extends ConsumerState<RegistrationPage> {
 
     if (_credentialsFormKey.currentState?.validate() != true) return;
 
-    final phone = _phoneController.text.trim();
+    final phone = PhoneField.toE164(_phoneController.text);
     final otp = _otpController.text.trim();
     final password = _passwordController.text;
     final referralCode = _referralCodeController.text.trim();
@@ -315,7 +315,7 @@ class _RegistrationPageState extends ConsumerState<RegistrationPage> {
               children: [
                 Expanded(
                   child: Text(
-                    _phoneController.text.trim(),
+                    PhoneField.toE164(_phoneController.text),
                     textDirection: TextDirection.ltr,
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,

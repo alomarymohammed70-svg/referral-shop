@@ -119,7 +119,18 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text('يرجى إدخال رقم هاتف صالح بصيغة E.164 (مثال: +9677XXXXXXXX)'),
+        find.text('يرجى إدخال رقم هاتف يمني محلي صالح (مثال: 700000001)'),
+        findsOneWidget,
+      );
+      expect(find.byType(PasswordPage), findsNothing);
+
+      // Rejects country code inside local-number field
+      await tester.enterText(phoneField, '+967700000001');
+      await tester.tap(continueButton);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('أدخل الرقم المحلي فقط بدون رمز الدولة (+967)'),
         findsOneWidget,
       );
       expect(find.byType(PasswordPage), findsNothing);
@@ -129,8 +140,9 @@ void main() {
       await tester.pumpWidget(createTestApp());
       await tester.pumpAndSettle();
 
+      expect(find.text('+967'), findsOneWidget);
       final phoneField = find.byType(TextFormField);
-      await tester.enterText(phoneField, '+967700000001');
+      await tester.enterText(phoneField, '700000001');
 
       final continueButton = find.widgetWithText(FilledButton, 'متابعة');
       await tester.tap(continueButton);
@@ -267,7 +279,7 @@ void main() {
       await tester.pumpAndSettle();
 
       final phoneField = find.byType(TextFormField);
-      await tester.enterText(phoneField, '+967700000001');
+      await tester.enterText(phoneField, '700000001');
 
       await tester.tap(find.widgetWithText(FilledButton, 'متابعة'));
       await tester.pumpAndSettle();
@@ -279,9 +291,13 @@ void main() {
       await tester.tap(backLink);
       await tester.pumpAndSettle();
 
-      // Should be back on LoginPage with phone retained
+      // Should be back on LoginPage with local phone retained and +967 prefix shown
       expect(find.byType(LoginPage), findsOneWidget);
-      expect(find.text('+967700000001'), findsOneWidget);
+      expect(find.text('+967'), findsOneWidget);
+      expect(
+        tester.widget<TextFormField>(find.byType(TextFormField)).controller?.text,
+        equals('700000001'),
+      );
     });
 
     testWidgets('9. successful login transitions root to AuthenticatedPlaceholderPage', (tester) async {
@@ -292,7 +308,7 @@ void main() {
 
       // Step 1: Phone
       final phoneField = find.byType(TextFormField);
-      await tester.enterText(phoneField, '+967700000001');
+      await tester.enterText(phoneField, '700000001');
       await tester.tap(find.widgetWithText(FilledButton, 'متابعة'));
       await tester.pumpAndSettle();
 

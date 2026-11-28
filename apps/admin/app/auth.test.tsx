@@ -11,6 +11,8 @@ import {
   hasAdjustmentViewRole,
   loginAdmin,
   logoutAdmin,
+  normalizeYemenLocalPhone,
+  sanitizeLocalPhoneInput,
 } from './auth';
 import AdminPanel, { api } from './admin-panel';
 import LoginPage from './login/page';
@@ -342,7 +344,28 @@ describe('INT-002-A — Admin Web Authentication & Session Handling', () => {
 
       const readyHtml = renderToStaticMarkup(<LoginView initialChecking={false} />);
       expect(readyHtml).toContain('تسجيل الدخول');
+      expect(readyHtml).toContain('+967');
+      expect(readyHtml).toContain('placeholder="700000001"');
       expect(readyHtml).not.toContain('جارٍ التحقق من الجلسة…');
+    });
+
+    it('normalizes local Yemen phone numbers to E.164 and rejects country code/invalid input', () => {
+      expect(normalizeYemenLocalPhone('700000001')).toBe('+967700000001');
+      expect(normalizeYemenLocalPhone(' 771 234 567 ')).toBe('+967771234567');
+      expect(sanitizeLocalPhoneInput('+967700000001')).toBe('967700000');
+
+      expect(() => normalizeYemenLocalPhone('+967700000001')).toThrow(
+        'أدخل الرقم المحلي فقط بدون رمز الدولة (+967)',
+      );
+      expect(() => normalizeYemenLocalPhone('967700000001')).toThrow(
+        'أدخل الرقم المحلي فقط بدون رمز الدولة (+967)',
+      );
+      expect(() => normalizeYemenLocalPhone('00967700000001')).toThrow(
+        'أدخل الرقم المحلي فقط بدون رمز الدولة (+967)',
+      );
+      expect(() => normalizeYemenLocalPhone('12345')).toThrow(
+        'يرجى إدخال رقم هاتف يمني محلي صالح (مثال: 700000001)',
+      );
     });
   });
 });
