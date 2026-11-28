@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -224,6 +225,42 @@ suite('withdrawals PostgreSQL integration', () => {
     expect(found!.withdrawalNumber).toBe(created.withdrawalNumber);
     expect(found!.phoneNumber).toBeDefined();
     expect(found!.phoneNumber).toMatch(/^\+967/);
+  });
+
+  it('replays confirmTransfer idempotently for same withdrawal and throws 409 Conflict when reusing key on another withdrawal', async () => {
+    const service = makeService();
+    const w1 = await service.create(createDto('10000.00'), authUser(), 'w-key-idem-1', {});
+    const w2 = await service.create(createDto('10000.00'), authUser(), 'w-key-idem-2', {});
+    await service.approve(w1.id, userId, {});
+    await service.approve(w2.id, userId, {});
+
+    const sharedKey = `transfer-idem-${randomUUID()}`;
+    const first = await service.confirmTransfer(
+      w1.id,
+      { transferReference: 'TR-IDEM-1' },
+      sharedKey,
+      userId,
+      {},
+    );
+    const replay = await service.confirmTransfer(
+      w1.id,
+      { transferReference: 'TR-IDEM-1' },
+      sharedKey,
+      userId,
+      {},
+    );
+    expect(replay.id).toBe(first.id);
+    expect(replay.status).toBe('TRANSFERRED');
+
+    await expect(
+      service.confirmTransfer(
+        w2.id,
+        { transferReference: 'TR-IDEM-2' },
+        sharedKey,
+        userId,
+        {},
+      ),
+    ).rejects.toThrow(ConflictException);
   });
 });
 

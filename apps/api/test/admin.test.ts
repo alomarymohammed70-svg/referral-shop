@@ -110,4 +110,77 @@ describe('Phase 9 admin controls', () => {
       [10, 0],
     );
   });
+
+  it('restricts dashboard recent audit_logs to managers (system_manager and system_owner) and keeps GET /admin/audit unchanged', async () => {
+    const roles = (method: string) =>
+      Reflect.getMetadata(
+        REQUIRED_ROLES_KEY,
+        AdminController.prototype[method as keyof AdminController],
+      );
+    expect(roles('audit')).toEqual(['system_manager', 'system_owner']);
+
+    const sampleAuditRow = {
+      id: 'aud-1',
+      action: 'ledger_adjustment.approved',
+      entity_type: 'ledger_adjustment',
+      entity_id: 'adj-9',
+      created_at: '2026-11-27T12:00:00.000Z',
+      metadata: { amount: '50000.00', secretReason: 'internal review' },
+    };
+
+    const makeDb = () => ({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('FROM audit_logs')) {
+          return { rows: [sampleAuditRow] };
+        }
+        return {
+          rows: [
+            {
+              users: '10',
+              products: '5',
+              pending: '2',
+              approved: '1',
+              completed: '4',
+              rejected: '0',
+              withdrawals: '1',
+              withdrawal_amount: '10000',
+              commissions: '2000',
+            },
+          ],
+        };
+      }),
+    });
+
+    for (const nonManagerRole of [
+      'order_employee',
+      'finance_employee',
+      'product_manager',
+    ] as const) {
+      const db = makeDb();
+      const res = await service(db).dashboard({
+        id: `actor-${nonManagerRole}`,
+        roles: [nonManagerRole],
+        status: 'active',
+      } as any);
+
+      expect(res.recent).toEqual([]);
+      expect(
+        db.query.mock.calls.some(([sql]) => String(sql).includes('FROM audit_logs')),
+      ).toBe(false);
+    }
+
+    for (const managerRole of ['system_manager', 'system_owner'] as const) {
+      const db = makeDb();
+      const res = await service(db).dashboard({
+        id: `actor-${managerRole}`,
+        roles: [managerRole],
+        status: 'active',
+      } as any);
+
+      expect(res.recent).toEqual([sampleAuditRow]);
+      expect(
+        db.query.mock.calls.some(([sql]) => String(sql).includes('FROM audit_logs')),
+      ).toBe(true);
+    }
+  });
 });

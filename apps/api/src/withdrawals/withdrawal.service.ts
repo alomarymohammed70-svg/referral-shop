@@ -312,7 +312,7 @@ export class WithdrawalService {
     );
   }
 
-  confirmTransfer(
+  async confirmTransfer(
     withdrawalId: string,
     dto: ConfirmTransferDto,
     idempotencyKey: string | undefined,
@@ -321,50 +321,70 @@ export class WithdrawalService {
   ): Promise<WithdrawalRecord> {
     const key = normalizeKey(idempotencyKey);
     const fingerprint = hash({ transferReference: dto.transferReference?.trim() ?? null });
-    return this.database.transaction(async (client) => {
-      const row = await this.lockWithdrawal(client, withdrawalId);
-      if (row.status === 'TRANSFERRED') {
-        if (
-          row.transfer_idempotency_key !== key ||
-          row.transfer_request_fingerprint !== fingerprint
-        ) {
+    try {
+      return await this.database.transaction(async (client) => {
+        const row = await this.lockWithdrawal(client, withdrawalId);
+        if (row.status === 'TRANSFERRED') {
+          if (
+            row.transfer_idempotency_key !== key ||
+            row.transfer_request_fingerprint !== fingerprint
+          ) {
+            throw new ConflictException(
+              'Transfer idempotency key was reused with a different payload',
+            );
+          }
+          return mapWithdrawal(row);
+        }
+        if (row.status !== 'APPROVED')
+          throw new ConflictException(`Cannot confirm transfer from ${row.status}`);
+        const reusedElsewhere = await client.query<{ id: string }>(
+          `SELECT id FROM withdrawals
+           WHERE transfer_idempotency_key = $1 AND id <> $2
+           LIMIT 1`,
+          [key, withdrawalId],
+        );
+        if (reusedElsewhere.rows[0]) {
           throw new ConflictException(
-            'Transfer idempotency key was reused with a different payload',
+            'Transfer idempotency key was already used for another withdrawal',
           );
         }
-        return mapWithdrawal(row);
-      }
-      if (row.status !== 'APPROVED')
-        throw new ConflictException(`Cannot confirm transfer from ${row.status}`);
-      // Confirmation finalizes the existing reservation; it deliberately creates no new debit.
-      const updated = await client.query<WithdrawalRow>(
-        `UPDATE withdrawals
-         SET status = 'TRANSFERRED', transferred_at = now(), transferred_by = $2,
-             transfer_reference = $3, transfer_idempotency_key = $4,
-             transfer_request_fingerprint = $5, updated_at = now()
-         WHERE id = $1 AND status = 'APPROVED' RETURNING *`,
-        [withdrawalId, actorUserId, dto.transferReference?.trim() ?? null, key, fingerprint],
-      );
-      await this.audit.recordWithClient(client, {
-        actorUserId,
-        action: 'withdrawal.transfer_confirmed',
-        entityType: 'withdrawal',
-        entityId: withdrawalId,
-        metadata: { transferReference: dto.transferReference?.trim() ?? null },
-        ...context,
-      });
-      if (this.notifications) {
-        await this.notifications.createWithClient(client, {
-          userId: row.user_id,
-          type: 'withdrawal.transferred',
-          title: 'Withdrawal transferred',
-          body: `Withdrawal ${row.withdrawal_number} was transferred`,
-          relatedEntityType: 'withdrawal',
-          relatedEntityId: withdrawalId,
+        // Confirmation finalizes the existing reservation; it deliberately creates no new debit.
+        const updated = await client.query<WithdrawalRow>(
+          `UPDATE withdrawals
+           SET status = 'TRANSFERRED', transferred_at = now(), transferred_by = $2,
+               transfer_reference = $3, transfer_idempotency_key = $4,
+               transfer_request_fingerprint = $5, updated_at = now()
+           WHERE id = $1 AND status = 'APPROVED' RETURNING *`,
+          [withdrawalId, actorUserId, dto.transferReference?.trim() ?? null, key, fingerprint],
+        );
+        await this.audit.recordWithClient(client, {
+          actorUserId,
+          action: 'withdrawal.transfer_confirmed',
+          entityType: 'withdrawal',
+          entityId: withdrawalId,
+          metadata: { transferReference: dto.transferReference?.trim() ?? null },
+          ...context,
         });
+        if (this.notifications) {
+          await this.notifications.createWithClient(client, {
+            userId: row.user_id,
+            type: 'withdrawal.transferred',
+            title: 'Withdrawal transferred',
+            body: `Withdrawal ${row.withdrawal_number} was transferred`,
+            relatedEntityType: 'withdrawal',
+            relatedEntityId: withdrawalId,
+          });
+        }
+        return mapWithdrawal(updated.rows[0]!);
+      });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException(
+          'Transfer idempotency key was already used for another withdrawal',
+        );
       }
-      return mapWithdrawal(updated.rows[0]!);
-    });
+      throw error;
+    }
   }
 
   private async releaseReservation(

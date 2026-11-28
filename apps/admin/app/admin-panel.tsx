@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   API_BASE,
   AuthError,
@@ -76,6 +76,7 @@ export default function AdminPanel({
   const [showCreateAdjustment, setShowCreateAdjustment] = useState(false);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const pendingTransferKeysRef = useRef(new WithdrawalTransferIdempotencyStore());
   const sections: { id: Section; label: string; path: string }[] = [
     { id: 'dashboard', label: 'نظرة عامة', path: '/dashboard' },
     { id: 'users', label: 'المستخدمون', path: '/users' },
@@ -267,7 +268,11 @@ export default function AdminPanel({
   async function handleWithdrawalAction(
     id: string,
     action: 'approve' | 'reject' | 'confirm-transfer',
-    providedPayload?: { reason?: string; transferReference?: string },
+    providedPayload?: {
+      reason?: string;
+      transferReference?: string;
+      idempotencyKey?: string;
+    },
   ) {
     if (actionLoadingId) return;
 
@@ -303,6 +308,13 @@ export default function AdminPanel({
         }
         payload = { ...payload, transferReference: input.trim() };
       }
+      const key =
+        payload.idempotencyKey?.trim() ||
+        pendingTransferKeysRef.current.getOrCreateKey(
+          id,
+          payload.transferReference,
+        );
+      payload = { ...payload, idempotencyKey: key };
     }
 
     setActionLoadingId(id);
@@ -311,6 +323,9 @@ export default function AdminPanel({
 
     try {
       const res = await executeWithdrawalLifecycleAction(id, action, payload, api);
+      if (action === 'confirm-transfer') {
+        pendingTransferKeysRef.current.clear(id);
+      }
       setSuccessMessage(res.message);
       await load('withdrawals');
     } catch (e: unknown) {
@@ -749,6 +764,14 @@ export function RenderSection({
   const pagedRows: any[] = Array.isArray(data) ? data : (data.items ?? []);
   if (section === 'dashboard') {
     const m = data.metrics ?? {};
+    const canViewAudit =
+      Array.isArray(currentUser?.roles) &&
+      currentUser.roles.some((role) =>
+        ['system_manager', 'system_owner'].includes(role),
+      );
+    const recentRows = Array.isArray(data.recent) ? data.recent : [];
+    const showRecentAudit =
+      canViewAudit || (currentUser == null && recentRows.length > 0);
     return (
       <>
         <div className="metric-grid">
@@ -767,9 +790,11 @@ export function RenderSection({
             </div>
           ))}
         </div>
-        <Panel title="آخر العمليات">
-          <Table rows={data.recent ?? []} columns={['action', 'entity_type', 'created_at']} />
-        </Panel>
+        {showRecentAudit ? (
+          <Panel title="آخر العمليات">
+            <Table rows={recentRows} columns={['action', 'entity_type', 'created_at']} />
+          </Panel>
+        ) : null}
       </>
     );
   }
@@ -802,14 +827,26 @@ export function RenderSection({
             'referral_count',
             'created_at',
           ]}
-          action={(row: any) => (
-            <button
-              className="link"
-              onClick={() => onUserStatus(row.id, row.status === 'active' ? 'suspended' : 'active')}
-            >
-              {row.status === 'active' ? 'تعطيل' : 'تفعيل'}
-            </button>
-          )}
+          action={(row: any) => {
+            const targetRoles: string[] = Array.isArray(row?.roles) ? row.roles : [];
+            const targetIsSystemOwner = targetRoles.includes('system_owner');
+            const actorIsSystemOwner =
+              Array.isArray(currentUser?.roles) &&
+              currentUser.roles.includes('system_owner');
+            if (targetIsSystemOwner && currentUser && !actorIsSystemOwner) {
+              return <span className="muted">محمي (مالك النظام)</span>;
+            }
+            return (
+              <button
+                className="link"
+                onClick={() =>
+                  onUserStatus(row.id, row.status === 'active' ? 'suspended' : 'active')
+                }
+              >
+                {row.status === 'active' ? 'تعطيل' : 'تفعيل'}
+              </button>
+            );
+          }}
         />
       </Panel>
     );
@@ -1088,10 +1125,52 @@ export function WithdrawalActionButtons({
   return null;
 }
 
+export function generateIdempotencyKey(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export class WithdrawalTransferIdempotencyStore {
+  private readonly keys = new Map<
+    string,
+    { transferReference: string; key: string }
+  >();
+
+  getOrCreateKey(withdrawalId: string, transferReference?: string): string {
+    const normalizedRef = transferReference?.trim() ?? '';
+    const existing = this.keys.get(withdrawalId);
+    if (existing && existing.transferReference === normalizedRef) {
+      return existing.key;
+    }
+    const key = generateIdempotencyKey();
+    this.keys.set(withdrawalId, { transferReference: normalizedRef, key });
+    return key;
+  }
+
+  clear(withdrawalId: string): void {
+    this.keys.delete(withdrawalId);
+  }
+}
+
 export async function executeWithdrawalLifecycleAction(
   withdrawalId: string,
   action: 'approve' | 'reject' | 'confirm-transfer',
-  payload?: { reason?: string; transferReference?: string },
+  payload?: {
+    reason?: string;
+    transferReference?: string;
+    idempotencyKey?: string;
+  },
   fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
 ): Promise<{ success: boolean; message: string }> {
   if (action === 'reject') {
@@ -1113,6 +1192,11 @@ export async function executeWithdrawalLifecycleAction(
       body.transferReference = payload.transferReference.trim();
     }
     init.body = JSON.stringify(body);
+    const idempotencyKey =
+      payload?.idempotencyKey?.trim() || generateIdempotencyKey();
+    init.headers = {
+      'Idempotency-Key': idempotencyKey,
+    };
   }
 
   await fetcher(endpoint, init);

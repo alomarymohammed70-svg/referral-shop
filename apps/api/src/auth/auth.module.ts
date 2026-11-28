@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AuditModule } from '../audit/audit.module.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
@@ -30,9 +31,15 @@ import { SessionService } from './session.service.js';
     SmsOtpProvider,
     {
       provide: 'OTP_DELIVERY_PROVIDER',
-      inject: [DevelopmentOtpProvider, SmsOtpProvider],
-      useFactory: (development: DevelopmentOtpProvider, sms: SmsOtpProvider) => {
-        return process.env.OTP_PROVIDER === 'sms' ? sms : development;
+      inject: [ConfigService, DevelopmentOtpProvider, SmsOtpProvider],
+      useFactory: (
+        config: ConfigService,
+        development: DevelopmentOtpProvider,
+        sms: SmsOtpProvider,
+      ) => {
+        const nodeEnv = config.get<string>('NODE_ENV');
+        const otpProvider = config.get<string>('OTP_PROVIDER');
+        return nodeEnv === 'production' || otpProvider === 'sms' ? sms : development;
       },
     },
   ],

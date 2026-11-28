@@ -45,7 +45,34 @@ export class AuthError extends Error {
   }
 }
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api';
+export function resolveAdminApiBase(
+  rawUrl = process.env.NEXT_PUBLIC_API_URL,
+  nodeEnv = process.env.NODE_ENV,
+): string {
+  const trimmed = rawUrl?.trim();
+  if (nodeEnv === 'production') {
+    if (!trimmed) {
+      throw new Error('NEXT_PUBLIC_API_URL must be explicitly configured in production');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error('NEXT_PUBLIC_API_URL must be a valid URL in production');
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('NEXT_PUBLIC_API_URL must use HTTPS in production');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+      throw new Error('NEXT_PUBLIC_API_URL must not point to localhost or loopback in production');
+    }
+    return trimmed.replace(/\/+$/, '');
+  }
+  return (trimmed || 'http://localhost:4000/api').replace(/\/+$/, '');
+}
+
+export const API_BASE = resolveAdminApiBase();
 
 export function hasAdminRole(roles?: string[] | null): boolean {
   if (!roles || !Array.isArray(roles)) return false;

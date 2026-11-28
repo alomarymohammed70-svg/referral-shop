@@ -28,9 +28,10 @@ export class SessionService {
     path: '/';
     maxAge: number;
   } {
+    const isProduction = this.config.get<string>('NODE_ENV') === 'production';
     return {
       httpOnly: true,
-      secure: this.config.get<string>('SESSION_COOKIE_SECURE', 'false') === 'true',
+      secure: isProduction || this.config.get<string>('SESSION_COOKIE_SECURE', 'false') === 'true',
       sameSite: this.config.get<'lax' | 'strict' | 'none'>('SESSION_COOKIE_SAME_SITE', 'lax'),
       path: '/',
       maxAge: this.ttlSeconds,
@@ -43,9 +44,10 @@ export class SessionService {
     sameSite: 'lax' | 'strict' | 'none';
     path: '/';
   } {
+    const isProduction = this.config.get<string>('NODE_ENV') === 'production';
     return {
       httpOnly: true,
-      secure: this.config.get<string>('SESSION_COOKIE_SECURE', 'false') === 'true',
+      secure: isProduction || this.config.get<string>('SESSION_COOKIE_SECURE', 'false') === 'true',
       sameSite: this.config.get<'lax' | 'strict' | 'none'>('SESSION_COOKIE_SAME_SITE', 'lax'),
       path: '/',
     };

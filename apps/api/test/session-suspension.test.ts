@@ -1,5 +1,11 @@
 import 'reflect-metadata';
-import { BadRequestException, ConflictException, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
 import { AdminService } from '../src/admin/admin.service.js';
 import { SessionGuard } from '../src/auth/session.guard.js';
@@ -323,6 +329,135 @@ describe('SESS-002 — Immediate Session Termination on User Deactivation / Susp
       const revokedReq: any = { cookies: { webdev_app_session: 'old-revoked-token' } };
       const revokedCtx: any = { switchToHttp: () => ({ getRequest: () => revokedReq }) };
       await expect(guard.canActivate(revokedCtx)).rejects.toThrow(UnauthorizedException);
+    });
+  });
+
+  describe('Test G — system_owner Protection Against Lower Admin Roles (P0-3)', () => {
+    function makeActor(id: string, roles: readonly string[]) {
+      return {
+        id,
+        phoneNumberE164: '+967700000099',
+        phoneVerifiedAt: new Date(),
+        status: 'active' as const,
+        referralCode: 'ADMIN99',
+        referredByUserId: null,
+        roles: roles as any,
+      };
+    }
+
+    function makeDbMock(targetRoles: string[]) {
+      const executedQueries: string[] = [];
+      const client = {
+        query: vi.fn(async (sql: string, params?: any[]) => {
+          executedQueries.push(sql);
+          if (sql.includes('FROM users u') && sql.includes('FOR UPDATE OF u')) {
+            return {
+              rows: targetRoles.map((role_key) => ({ role_key })),
+            };
+          }
+          if (sql.includes('UPDATE users SET status = $2')) {
+            return {
+              rows: [{ id: params?.[0] ?? 'target-user-1', status: params?.[1] ?? 'suspended' }],
+            };
+          }
+          return { rows: [], rowCount: 1 };
+        }),
+      };
+      const db = {
+        transaction: vi.fn(async (cb: (c: any) => Promise<any>) => cb(client)),
+      };
+      const audit = { recordWithClient: vi.fn(async () => undefined) };
+      return { db, audit, executedQueries };
+    }
+
+    it('denies system_manager from suspending or reactivating a system_owner (403 Forbidden)', async () => {
+      const manager = makeActor('mgr-1', ['system_manager']);
+
+      for (const nextStatus of ['suspended', 'active'] as const) {
+        const { db, audit, executedQueries } = makeDbMock(['system_owner']);
+        const service = new AdminService(db as any, audit as any);
+
+        await expect(
+          service.setUserStatus(
+            'target-owner-1',
+            nextStatus,
+            'Attempting unauthorized status change',
+            manager,
+            context,
+          ),
+        ).rejects.toThrow(ForbiddenException);
+
+        expect(executedQueries.some((q) => q.includes('UPDATE users'))).toBe(false);
+        expect(executedQueries.some((q) => q.includes('UPDATE sessions'))).toBe(false);
+        expect(audit.recordWithClient).not.toHaveBeenCalled();
+      }
+    });
+
+    it('protects multi-role target containing system_owner (e.g. user + system_owner)', async () => {
+      const manager = makeActor('mgr-1', ['user', 'system_manager']);
+      const { db, audit, executedQueries } = makeDbMock(['user', 'system_owner']);
+      const service = new AdminService(db as any, audit as any);
+
+      await expect(
+        service.setUserStatus(
+          'target-multi-1',
+          'suspended',
+          'Multi-role target protection test',
+          manager,
+          context,
+        ),
+      ).rejects.toThrow(ForbiddenException);
+
+      expect(executedQueries.some((q) => q.includes('UPDATE users'))).toBe(false);
+      expect(audit.recordWithClient).not.toHaveBeenCalled();
+    });
+
+    it('allows system_manager to manage allowed normal users', async () => {
+      const manager = makeActor('mgr-1', ['system_manager']);
+      const { db, audit } = makeDbMock(['user']);
+      const service = new AdminService(db as any, audit as any);
+
+      const res = await service.setUserStatus(
+        'target-user-1',
+        'suspended',
+        'Policy violation verified',
+        manager,
+        context,
+      );
+      expect(res.id).toBe('target-user-1');
+      expect(audit.recordWithClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows multi-role actor with system_owner and single-role system_owner to manage users and other system_owner', async () => {
+      const multiOwner = makeActor('owner-multi-1', ['system_manager', 'system_owner']);
+      const { db, audit } = makeDbMock(['user', 'system_owner']);
+      const service = new AdminService(db as any, audit as any);
+
+      const res = await service.setUserStatus(
+        'target-owner-2',
+        'suspended',
+        'Owner action on secondary owner',
+        multiOwner,
+        context,
+      );
+      expect(res.id).toBe('target-owner-2');
+      expect(audit.recordWithClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves self-modification protection (ConflictException)', async () => {
+      const owner = makeActor('owner-1', ['system_owner']);
+      const { db, audit } = makeDbMock(['system_owner']);
+      const service = new AdminService(db as any, audit as any);
+
+      await expect(
+        service.setUserStatus(
+          'owner-1',
+          'suspended',
+          'Self suspend attempt',
+          owner,
+          context,
+        ),
+      ).rejects.toThrow(ConflictException);
     });
   });
 });

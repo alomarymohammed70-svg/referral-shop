@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
 import type { RequestContext } from '../auth/auth.types.js';
 import {
@@ -9,10 +9,12 @@ import {
   UpdateProductDto,
 } from './product.dto.js';
 import { ProductRepository } from './product.repository.js';
-import { ProductStorageService } from './product-storage.js';
+import { ProductStorageService, type PutProductImageInput } from './product-storage.js';
 
 @Injectable()
 export class ProductService {
+  private readonly logger = new Logger(ProductService.name);
+
   constructor(
     private readonly repository: ProductRepository,
     private readonly audit: AuditService,
@@ -146,13 +148,72 @@ export class ProductService {
     return image;
   }
 
+  async uploadAndAddImage(
+    productId: string,
+    input: Omit<PutProductImageInput, 'productId'> & { isPrimary?: boolean; sortOrder?: number },
+    actorUserId: string,
+    context: RequestContext,
+  ) {
+    const existing = await this.repository.findById(productId);
+    if (!existing) throw new NotFoundException('Product not found');
+
+    const stored = await this.storage.putProductImage({
+      productId,
+      buffer: input.buffer,
+      mimeType: input.mimeType,
+      originalFilename: input.originalFilename,
+    });
+
+    let image;
+    try {
+      const addDto: AddProductImageDto = { storageKey: stored.storageKey };
+      if (input.isPrimary !== undefined) addDto.isPrimary = input.isPrimary;
+      if (input.sortOrder !== undefined) addDto.sortOrder = input.sortOrder;
+      image = await this.repository.addImage(productId, addDto);
+    } catch (error) {
+      try {
+        await this.storage.deleteObject(stored.storageKey);
+      } catch {
+        this.logger.warn(`Failed to clean up orphan product image for product ${productId}`);
+      }
+      throw error;
+    }
+
+    await this.audit.record({
+      actorUserId,
+      action: 'product.image_added',
+      entityType: 'product_image',
+      entityId: image.id,
+      metadata: { productId, isPrimary: image.isPrimary, sortOrder: image.sortOrder },
+      ...context,
+    });
+    if (image.isPrimary) {
+      await this.audit.record({
+        actorUserId,
+        action: 'product.primary_image_changed',
+        entityType: 'product_image',
+        entityId: image.id,
+        metadata: { productId },
+        ...context,
+      });
+    }
+    return { ...image, url: stored.url };
+  }
+
   async removeImage(
     productId: string,
     imageId: string,
     actorUserId: string,
     context: RequestContext,
   ) {
-    await this.repository.removeImage(productId, imageId);
+    const deleted = await this.repository.removeImage(productId, imageId);
+    if (deleted?.storageKey) {
+      try {
+        await this.storage.deleteObject(deleted.storageKey);
+      } catch {
+        this.logger.warn(`Storage cleanup failed after removing product image ${imageId}`);
+      }
+    }
     await this.audit.record({
       actorUserId,
       action: 'product.image_removed',

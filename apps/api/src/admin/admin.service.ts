@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -40,9 +41,14 @@ export class AdminService {
        (SELECT COALESCE(sum(amount),0) FROM withdrawals WHERE status IN ('PENDING','APPROVED')) withdrawal_amount,
        (SELECT COALESCE(sum(commission_amount),0) FROM commissions) commissions`,
     );
-    const recent = await this.db.query(
-      `SELECT id, action, entity_type, entity_id, created_at, metadata FROM audit_logs ORDER BY created_at DESC LIMIT 12`,
+    const canViewAudit = user.roles.some((role) =>
+      ['system_manager', 'system_owner'].includes(role),
     );
+    const recent = canViewAudit
+      ? await this.db.query(
+          `SELECT id, action, entity_type, entity_id, created_at, metadata FROM audit_logs ORDER BY created_at DESC LIMIT 12`,
+        )
+      : { rows: [] };
     const metrics = { ...counts.rows[0] };
     if (
       !user.roles.some((role) =>
@@ -131,6 +137,23 @@ export class AdminService {
     if (reason.trim().length < 5) throw new BadRequestException('A reason is required');
     if (id === actor.id) throw new ConflictException('You cannot change your own account status');
     const result = await this.db.transaction(async (client) => {
+      const targetRolesResult = await client.query<{ role_key: string }>(
+        `SELECT ur.role_key
+         FROM users u
+         LEFT JOIN user_roles ur ON ur.user_id = u.id
+         WHERE u.id = $1
+         FOR UPDATE OF u`,
+        [id],
+      );
+      const targetIsSystemOwner = targetRolesResult.rows.some(
+        (row) => row.role_key === 'system_owner',
+      );
+      if (targetIsSystemOwner && !actor.roles.includes('system_owner')) {
+        throw new ForbiddenException(
+          'Only system_owner can modify the status of a system_owner account',
+        );
+      }
+
       const updated = await client.query(
         `UPDATE users SET status = $2, updated_at = now() WHERE id = $1 RETURNING id, status`,
         [id, status],

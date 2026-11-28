@@ -1,6 +1,14 @@
-import { HttpException, HttpStatus, Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
+import { createRedisClient } from '../config/redis.js';
 
 interface AttemptState {
   count: number;
@@ -27,6 +35,7 @@ return 1
 
 @Injectable()
 export class AuthRateLimitService implements OnModuleDestroy {
+  private readonly logger = new Logger(AuthRateLimitService.name);
   private readonly attempts = new Map<string, AttemptState>();
   private readonly maxAttempts = 10;
   private readonly windowSeconds = 15 * 60;
@@ -35,14 +44,13 @@ export class AuthRateLimitService implements OnModuleDestroy {
   private readonly redis?: Redis;
 
   constructor(@Optional() config?: ConfigService) {
+    const nodeEnv = config?.get<string>('NODE_ENV', 'development') ?? 'development';
     const redisUrl = config?.get<string>('REDIS_URL');
+    if (nodeEnv === 'production' && !redisUrl) {
+      throw new Error('REDIS_URL is required in production for distributed rate limiting');
+    }
     if (redisUrl) {
-      this.redis = new Redis(redisUrl, {
-        connectTimeout: 1_000,
-        enableOfflineQueue: false,
-        maxRetriesPerRequest: 1,
-        retryStrategy: () => null,
-      });
+      this.redis = createRedisClient(redisUrl, this.logger);
     }
     this.otpMaxAttempts = config?.get<number>('OTP_RATE_LIMIT_MAX', 5) ?? 5;
     this.otpWindowSeconds =

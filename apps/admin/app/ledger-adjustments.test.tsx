@@ -1,6 +1,9 @@
 import React from 'react';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import LedgerAdjustmentsPage from './ledger-adjustments/page';
 import AdminPanel, {
   api,
   AdjustmentActionButtons,
@@ -560,6 +563,26 @@ describe('INT-002-E — Admin Ledger Adjustments', () => {
       );
 
       expect(html).toBe('');
+    });
+
+    it('23. /ledger-adjustments App Router page exists, renders AdminPanel with ledger-adjustments, and is registered in manus-routes.json', () => {
+      const pagePath = resolve(__dirname, 'ledger-adjustments/page.tsx');
+      expect(existsSync(pagePath)).toBe(true);
+
+      const element = LedgerAdjustmentsPage();
+      expect(element.type).toBe(AdminPanel);
+      expect(element.props).toEqual({ initialSection: 'ledger-adjustments' });
+
+      const html = renderToStaticMarkup(element);
+      expect(html).toContain('جارٍ التحقق من الجلسة');
+
+      const routesJson = JSON.parse(
+        readFileSync(resolve(__dirname, '../public/manus-routes.json'), 'utf8'),
+      ) as { routes: Array<{ path: string; title: string }> };
+      expect(routesJson.routes).toContainEqual({
+        path: '/ledger-adjustments',
+        title: 'تسويات الأستاذ العام',
+      });
     });
   });
 });

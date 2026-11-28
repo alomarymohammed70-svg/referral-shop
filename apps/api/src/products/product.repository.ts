@@ -148,12 +148,15 @@ export class ProductRepository {
     });
   }
 
-  async removeImage(productId: string, imageId: string): Promise<void> {
-    const result = await this.database.query(
-      'DELETE FROM product_images WHERE id = $1 AND product_id = $2',
+  async removeImage(productId: string, imageId: string): Promise<ProductImageRecord> {
+    const result = await this.database.query<ImageRow>(
+      'DELETE FROM product_images WHERE id = $1 AND product_id = $2 RETURNING *',
       [imageId, productId],
     );
-    if (result.rowCount !== 1) throw new NotFoundException('Product image not found');
+    if (result.rowCount !== 1 || !result.rows[0]) {
+      throw new NotFoundException('Product image not found');
+    }
+    return mapImage(result.rows[0]);
   }
 
   async setPrimaryImage(productId: string, imageId: string): Promise<ProductImageRecord> {

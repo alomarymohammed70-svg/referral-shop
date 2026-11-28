@@ -6,6 +6,7 @@ import {
   executeWithdrawalLifecycleAction,
   RenderSection,
   WithdrawalActionButtons,
+  WithdrawalTransferIdempotencyStore,
 } from './admin-panel';
 import { AuthError } from './auth';
 
@@ -292,6 +293,98 @@ describe('INT-002-C — Admin Withdrawals Lifecycle Actions', () => {
         expect(err.message).toBe('غير مصرح لك بتنفيذ هذه العملية (صلاحيات غير كافية)');
         expect(err.message).not.toContain('{"statusCode":403');
       }
+    });
+  });
+
+  describe('15-17. Confirm Transfer Idempotency-Key Header & Retry Lifecycle', () => {
+    it('15. sends a non-empty Idempotency-Key header on confirm-transfer and never puts it in URL or body', async () => {
+      let capturedUrl = '';
+      let capturedHeaders: Record<string, string> = {};
+      let capturedBody = '';
+      globalThis.fetch = vi.fn().mockImplementation((url, init) => {
+        capturedUrl = String(url);
+        capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+        capturedBody = String(init?.body ?? '');
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'wd-2', status: 'TRANSFERRED' }),
+        });
+      });
+
+      await executeWithdrawalLifecycleAction(
+        'wd-2',
+        'confirm-transfer',
+        { transferReference: 'REF-100' },
+        api,
+      );
+
+      const key = capturedHeaders['Idempotency-Key'];
+      expect(typeof key).toBe('string');
+      expect(key.trim().length).toBeGreaterThan(8);
+      expect(capturedUrl).not.toContain(key);
+      expect(capturedBody).not.toContain(key);
+    });
+
+    it('16. WithdrawalTransferIdempotencyStore reuses the same key across retries for the same withdrawal and clears after success', () => {
+      const store = new WithdrawalTransferIdempotencyStore();
+      const firstKey = store.getOrCreateKey('wd-1', 'REF-1');
+      const retryKey = store.getOrCreateKey('wd-1', 'REF-1');
+      const otherWithdrawalKey = store.getOrCreateKey('wd-2', 'REF-1');
+
+      expect(retryKey).toBe(firstKey);
+      expect(otherWithdrawalKey).not.toBe(firstKey);
+
+      store.clear('wd-1');
+      const afterClearKey = store.getOrCreateKey('wd-1', 'REF-1');
+      expect(afterClearKey).not.toBe(firstKey);
+    });
+
+    it('17. retry of confirm-transfer passes the exact same Idempotency-Key header', async () => {
+      const store = new WithdrawalTransferIdempotencyStore();
+      const sentKeys: string[] = [];
+      let attempt = 0;
+
+      globalThis.fetch = vi.fn().mockImplementation((_url, init) => {
+        attempt++;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        sentKeys.push(headers['Idempotency-Key']!);
+        if (attempt === 1) {
+          return Promise.reject(new Error('Network timeout'));
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'wd-9', status: 'TRANSFERRED' }),
+        });
+      });
+
+      await expect(
+        executeWithdrawalLifecycleAction(
+          'wd-9',
+          'confirm-transfer',
+          {
+            transferReference: 'REF-RETRY',
+            idempotencyKey: store.getOrCreateKey('wd-9', 'REF-RETRY'),
+          },
+          api,
+        ),
+      ).rejects.toThrow('Network timeout');
+
+      const res = await executeWithdrawalLifecycleAction(
+        'wd-9',
+        'confirm-transfer',
+        {
+          transferReference: 'REF-RETRY',
+          idempotencyKey: store.getOrCreateKey('wd-9', 'REF-RETRY'),
+        },
+        api,
+      );
+      store.clear('wd-9');
+
+      expect(res.success).toBe(true);
+      expect(sentKeys).toHaveLength(2);
+      expect(sentKeys[0]).toBe(sentKeys[1]);
     });
   });
 });

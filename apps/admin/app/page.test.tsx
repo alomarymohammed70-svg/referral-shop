@@ -157,5 +157,114 @@ describe('admin foundation & contract alignment', () => {
       expect(html).toContain('2026-11-23T13:00:00.000Z');
       expect(html).not.toContain('<td>—</td>');
     });
+
+    it('hides user status action on system_owner rows when currentUser is system_manager, but allows for system_owner', () => {
+      const users = [
+        {
+          id: 'usr-owner',
+          phone_number_e164: '+967700000001',
+          status: 'active',
+          referral_code: 'OWNER1',
+          sponsor_referral_code: null,
+          referral_count: 0,
+          roles: ['user', 'system_owner'],
+          created_at: '2026-11-23T13:00:00.000Z',
+        },
+        {
+          id: 'usr-normal',
+          phone_number_e164: '+967700000002',
+          status: 'active',
+          referral_code: 'USER02',
+          sponsor_referral_code: 'OWNER1',
+          referral_count: 0,
+          roles: ['user'],
+          created_at: '2026-11-23T13:00:00.000Z',
+        },
+      ];
+
+      const managerHtml = renderToStaticMarkup(
+        <RenderSection
+          section="users"
+          data={users}
+          currentUser={{
+            id: 'mgr-1',
+            phoneNumberE164: '+967700000099',
+            status: 'active',
+            referralCode: 'MGR1',
+            roles: ['system_manager'],
+          }}
+          onUserStatus={() => {}}
+          onRead={() => {}}
+        />,
+      );
+      expect(managerHtml).toContain('محمي (مالك النظام)');
+      expect(managerHtml).toContain('تعطيل');
+
+      const ownerHtml = renderToStaticMarkup(
+        <RenderSection
+          section="users"
+          data={users}
+          currentUser={{
+            id: 'owner-2',
+            phoneNumberE164: '+967700000088',
+            status: 'active',
+            referralCode: 'OWN2',
+            roles: ['system_owner'],
+          }}
+          onUserStatus={() => {}}
+          onRead={() => {}}
+        />,
+      );
+      expect(ownerHtml).not.toContain('محمي (مالك النظام)');
+    });
+
+    it('hides recent audit panel on dashboard for non-manager roles and shows it for system_manager/system_owner', () => {
+      const dashboardData = {
+        metrics: { users: '5', products: '2', pending: '1', completed: '3' },
+        recent: [
+          {
+            id: 'aud-1',
+            action: 'order.approved',
+            entity_type: 'order',
+            created_at: '2026-11-27T12:00:00.000Z',
+          },
+        ],
+      };
+
+      const orderEmployeeHtml = renderToStaticMarkup(
+        <RenderSection
+          section="dashboard"
+          data={{ metrics: dashboardData.metrics, recent: [] }}
+          currentUser={{
+            id: 'ord-1',
+            phoneNumberE164: '+967700000010',
+            status: 'active',
+            referralCode: 'ORD1',
+            roles: ['order_employee'],
+          }}
+          onUserStatus={() => {}}
+          onRead={() => {}}
+        />,
+      );
+      expect(orderEmployeeHtml).not.toContain('آخر العمليات');
+
+      const managerHtml = renderToStaticMarkup(
+        <RenderSection
+          section="dashboard"
+          data={dashboardData}
+          currentUser={{
+            id: 'mgr-1',
+            phoneNumberE164: '+967700000011',
+            status: 'active',
+            referralCode: 'MGR1',
+            roles: ['system_manager'],
+          }}
+          onUserStatus={() => {}}
+          onRead={() => {}}
+        />,
+      );
+      expect(managerHtml).toContain('آخر العمليات');
+      expect(managerHtml).toContain('order.approved');
+    });
   });
 });
