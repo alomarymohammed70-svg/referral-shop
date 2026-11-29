@@ -7,7 +7,9 @@ import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
+import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
+import { DEFAULT_IMAGE_MAX_BYTES } from './products/product-storage.js';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module.js';
 import { createCorsOptions, resolveCorsOriginsForEnv } from './config/cors.js';
@@ -36,6 +38,12 @@ async function bootstrap(): Promise<void> {
 
   await app.register(helmet, { global: true });
   await app.register(cookie, { secret: config.getOrThrow<string>('SESSION_SECRET') });
+  await app.register(multipart, {
+    limits: {
+      fileSize: DEFAULT_IMAGE_MAX_BYTES,
+      files: 1,
+    },
+  });
   const resolvedCorsOrigins = resolveCorsOriginsForEnv(env, config.get<string>('CORS_ORIGINS'));
   await app.register(cors, createCorsOptions(resolvedCorsOrigins));
   app

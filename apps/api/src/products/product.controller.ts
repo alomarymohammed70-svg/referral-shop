@@ -1,10 +1,13 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
   Patch,
+  PayloadTooLargeException,
   Post,
   Query,
   Req,
@@ -39,7 +42,7 @@ export class ProductPublicController {
 
   @Get(':id')
   @ApiOperation({ summary: 'Read a publicly available product' })
-  get(@Param('id') id: string) {
+  get(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.products.getPublic(id);
   }
 }
@@ -67,7 +70,7 @@ export class ProductAdminController {
   @Patch(':id')
   @ApiOperation({ summary: 'Update product fields and state' })
   update(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Req() request: AuthenticatedRequest,
     @Body() dto: UpdateProductDto,
   ) {
@@ -77,7 +80,7 @@ export class ProductAdminController {
   @Post(':id/prices')
   @ApiOperation({ summary: 'Create a new immutable YER price version' })
   createPrice(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Req() request: AuthenticatedRequest,
     @Body() dto: CreatePriceDto,
   ) {
@@ -87,18 +90,89 @@ export class ProductAdminController {
   @Post(':id/images')
   @ApiOperation({ summary: 'Add a product image by storage key' })
   addImage(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Req() request: AuthenticatedRequest,
     @Body() dto: AddProductImageDto,
   ) {
     return this.products.addImage(id, dto, request.user!.id, context(request));
   }
 
+  @Post(':id/images/upload')
+  @ApiOperation({ summary: 'Upload and attach a product image via multipart/form-data' })
+  async uploadImage(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const multipartReq = request as AuthenticatedRequest & {
+      isMultipart?: () => boolean;
+      file?: () => Promise<
+        | {
+            filename?: string;
+            mimetype?: string;
+            file?: { truncated?: boolean };
+            fields?: Record<string, { value?: unknown } | undefined>;
+            toBuffer: () => Promise<Buffer>;
+          }
+        | undefined
+      >;
+    };
+    if (typeof multipartReq.isMultipart !== 'function' || !multipartReq.isMultipart()) {
+      throw new BadRequestException('Multipart form-data request is required');
+    }
+    let part;
+    let buffer: Buffer;
+    try {
+      part = await multipartReq.file?.();
+      if (!part) {
+        throw new BadRequestException('Image file is required');
+      }
+      buffer = await part.toBuffer();
+    } catch (error) {
+      const errObj = error as { statusCode?: number; code?: string } | null;
+      if (errObj?.statusCode === 413 || errObj?.code === 'FST_REQ_FILE_TOO_LARGE') {
+        throw new PayloadTooLargeException('Image exceeds maximum allowed size of 5 MiB');
+      }
+      throw error;
+    }
+    if (part.file?.truncated) {
+      throw new PayloadTooLargeException('Image exceeds maximum allowed size of 5 MiB');
+    }
+    const rawIsPrimary = readFieldValue(part.fields, 'isPrimary');
+    const isPrimary =
+      rawIsPrimary === 'true' || rawIsPrimary === true
+        ? true
+        : rawIsPrimary === 'false' || rawIsPrimary === false
+          ? false
+          : undefined;
+    const rawSortOrder = readFieldValue(part.fields, 'sortOrder');
+    let sortOrder: number | undefined;
+    if (rawSortOrder !== undefined && rawSortOrder !== '') {
+      const parsed = Number(rawSortOrder);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new BadRequestException('sortOrder must be a non-negative integer');
+      }
+      sortOrder = parsed;
+    }
+
+    return this.products.uploadAndAddImage(
+      id,
+      {
+        buffer,
+        mimeType: part.mimetype,
+        originalFilename: part.filename,
+        ...(isPrimary !== undefined ? { isPrimary } : {}),
+        ...(sortOrder !== undefined ? { sortOrder } : {}),
+      },
+      request.user!.id,
+      context(request),
+    );
+  }
+
   @Delete(':id/images/:imageId')
   @ApiOperation({ summary: 'Remove a product image' })
   removeImage(
-    @Param('id') id: string,
-    @Param('imageId') imageId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('imageId', new ParseUUIDPipe()) imageId: string,
     @Req() request: AuthenticatedRequest,
   ) {
     return this.products.removeImage(id, imageId, request.user!.id, context(request));
@@ -107,8 +181,8 @@ export class ProductAdminController {
   @Post(':id/images/:imageId/primary')
   @ApiOperation({ summary: 'Set the primary product image' })
   setPrimary(
-    @Param('id') id: string,
-    @Param('imageId') imageId: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('imageId', new ParseUUIDPipe()) imageId: string,
     @Req() request: AuthenticatedRequest,
   ) {
     return this.products.setPrimaryImage(id, imageId, request.user!.id, context(request));
@@ -117,7 +191,7 @@ export class ProductAdminController {
   @Patch(':id/images/reorder')
   @ApiOperation({ summary: 'Reorder every product image' })
   reorder(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Req() request: AuthenticatedRequest,
     @Body() dto: ReorderProductImagesDto,
   ) {
@@ -131,4 +205,16 @@ function context(request: FastifyRequest) {
     userAgent: request.headers['user-agent'],
     requestId: request.id,
   };
+}
+
+function readFieldValue(
+  fields: Record<string, unknown> | undefined,
+  name: string,
+): unknown {
+  const entry = fields?.[name];
+  const single = Array.isArray(entry) ? entry[0] : entry;
+  if (single && typeof single === 'object' && 'value' in single) {
+    return (single as { value?: unknown }).value;
+  }
+  return undefined;
 }

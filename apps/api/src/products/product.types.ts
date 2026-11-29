@@ -17,6 +17,7 @@ export interface ProductImageRecord {
   id: string;
   productId: string;
   storageKey: string;
+  url?: string;
   isPrimary: boolean;
   sortOrder: number;
   createdAt: Date;

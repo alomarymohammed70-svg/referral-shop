@@ -100,6 +100,7 @@ export default function AdminPanel({
   const [showCreateAdjustment, setShowCreateAdjustment] = useState(false);
   const [selectedWithdrawal, setSelectedWithdrawal] = useState<any | null>(null);
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
+  const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [pageLimit, setPageLimit] = useState(20);
@@ -157,6 +158,7 @@ export default function AdminPanel({
     if (authStatus === 'authenticated') {
       setPageOffset(0);
       setSelectedUser(null);
+      setSelectedProduct(null);
       void load(section, section === 'users' ? search : '', 0, pageLimit);
     }
   }, [section, authStatus]);
@@ -536,10 +538,20 @@ export default function AdminPanel({
 
   async function handleProductAction(
     id: string,
-    action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status',
+    action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status' | 'archive',
     productRecord?: any,
   ) {
     if (actionLoadingId) return;
+
+    if (action === 'archive') {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm('هل أنت متأكد من أرشفة هذا المنتج؟ لن يمكن تعديله أو إتاحته بعد الأرشفة.')
+      ) {
+        return;
+      }
+    }
 
     setActionLoadingId(id);
     setError('');
@@ -599,8 +611,11 @@ export default function AdminPanel({
           api,
         );
         setSuccessMessage(res.message);
+      } else if (action === 'archive') {
+        const res = await archiveProductAction(id, api);
+        setSuccessMessage(res.message);
       }
-      await load('products');
+      await load('products', search, pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -613,6 +628,87 @@ export default function AdminPanel({
         return;
       }
       setError(e instanceof Error ? e.message : 'تعذر تنفيذ الإجراء على المنتج');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function refreshSelectedProduct(productId: string) {
+    const res = await api(buildAdminSectionPath('products', '', pageLimit, pageOffset));
+    setData(res);
+    const list: any[] = Array.isArray(res) ? res : (res?.items ?? []);
+    const updated = list.find((p) => p.id === productId) ?? null;
+    setSelectedProduct(updated);
+  }
+
+  async function handleUploadProductImage(productId: string, file: File, isPrimary: boolean) {
+    if (actionLoadingId) return;
+    setActionLoadingId(productId);
+    setError('');
+    setSuccessMessage('');
+    try {
+      const res = await uploadProductImageAction(productId, file, isPrimary);
+      setSuccessMessage(res.message);
+      await refreshSelectedProduct(productId);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر رفع الصورة');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleSetPrimaryImage(productId: string, imageId: string) {
+    if (actionLoadingId) return;
+    setActionLoadingId(productId);
+    setError('');
+    setSuccessMessage('');
+    try {
+      const res = await setPrimaryProductImageAction(productId, imageId, api);
+      setSuccessMessage(res.message);
+      await refreshSelectedProduct(productId);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تعيين الصورة الأساسية');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleDeleteProductImage(productId: string, imageId: string) {
+    if (actionLoadingId) return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function' &&
+      !window.confirm('هل أنت متأكد من حذف هذه الصورة؟')
+    ) {
+      return;
+    }
+    setActionLoadingId(productId);
+    setError('');
+    setSuccessMessage('');
+    try {
+      const res = await deleteProductImageAction(productId, imageId, api);
+      setSuccessMessage(res.message);
+      await refreshSelectedProduct(productId);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر حذف الصورة');
     } finally {
       setActionLoadingId(null);
     }
@@ -972,6 +1068,11 @@ export default function AdminPanel({
               selectedWithdrawal={selectedWithdrawal}
               onSelectWithdrawal={setSelectedWithdrawal}
               onProductAction={handleProductAction}
+              selectedProduct={selectedProduct}
+              onSelectProduct={setSelectedProduct}
+              onUploadProductImage={handleUploadProductImage}
+              onSetPrimaryImage={handleSetPrimaryImage}
+              onDeleteProductImage={handleDeleteProductImage}
               onAdjustmentApprove={handleApproveAdjustment}
               onAdjustmentReject={handleRejectAdjustment}
               canManageProducts={hasProductRole(currentUser?.roles)}
@@ -1070,6 +1171,11 @@ export function RenderSection({
   selectedWithdrawal,
   onSelectWithdrawal,
   onProductAction,
+  selectedProduct,
+  onSelectProduct,
+  onUploadProductImage,
+  onSetPrimaryImage,
+  onDeleteProductImage,
   onAdjustmentApprove,
   onAdjustmentReject,
   canManageProducts = false,
@@ -1089,7 +1195,12 @@ export function RenderSection({
   onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer' | 'fail') => void) | undefined;
   selectedWithdrawal?: any | null | undefined;
   onSelectWithdrawal?: ((withdrawal: any | null) => void) | undefined;
-  onProductAction?: ((id: string, action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status', row?: any) => void) | undefined;
+  onProductAction?: ((id: string, action: 'edit' | 'price' | 'toggle-availability' | 'toggle-status' | 'archive', row?: any) => void) | undefined;
+  selectedProduct?: any | null | undefined;
+  onSelectProduct?: ((product: any | null) => void) | undefined;
+  onUploadProductImage?: ((productId: string, file: File, isPrimary: boolean) => void) | undefined;
+  onSetPrimaryImage?: ((productId: string, imageId: string) => void) | undefined;
+  onDeleteProductImage?: ((productId: string, imageId: string) => void) | undefined;
   onAdjustmentApprove?: ((id: string, creatorId?: string | undefined) => void) | undefined;
   onAdjustmentReject?: ((id: string, creatorId?: string | undefined) => void) | undefined;
   canManageProducts?: boolean | undefined;
@@ -1262,6 +1373,17 @@ export function RenderSection({
   if (section === 'products')
     return (
       <Panel title={sectionsLabel(section)}>
+        {selectedProduct && (
+          <ProductImagesPanel
+            product={selectedProduct}
+            canManage={canManageProducts}
+            disabled={actionLoadingId === selectedProduct.id}
+            onClose={() => onSelectProduct?.(null)}
+            onUpload={(file, isPrimary) => onUploadProductImage?.(selectedProduct.id, file, isPrimary)}
+            onSetPrimary={(imageId) => onSetPrimaryImage?.(selectedProduct.id, imageId)}
+            onDelete={(imageId) => onDeleteProductImage?.(selectedProduct.id, imageId)}
+          />
+        )}
         <Table
           rows={pagedRows}
           columns={['name', 'price', 'status', 'availabilityStatus', 'createdAt']}
@@ -1272,12 +1394,14 @@ export function RenderSection({
                     product={row}
                     disabled={actionLoadingId === row.id}
                     canManage={canManageProducts}
+                    onImages={() => onSelectProduct?.(row)}
                     onEdit={() => onProductAction?.(row.id, 'edit', row)}
                     onPrice={() => onProductAction?.(row.id, 'price', row)}
                     onToggleAvailability={() =>
                       onProductAction?.(row.id, 'toggle-availability', row)
                     }
                     onToggleStatus={() => onProductAction?.(row.id, 'toggle-status', row)}
+                    onArchive={() => onProductAction?.(row.id, 'archive', row)}
                   />
                 )
               : undefined
@@ -1814,30 +1938,46 @@ export function ProductActionButtons({
   product,
   disabled = false,
   canManage = false,
+  onImages,
   onEdit,
   onPrice,
   onToggleAvailability,
   onToggleStatus,
+  onArchive,
 }: {
   product: any;
   disabled?: boolean;
   canManage?: boolean;
+  onImages?: () => void;
   onEdit?: () => void;
   onPrice?: () => void;
   onToggleAvailability?: () => void;
   onToggleStatus?: () => void;
+  onArchive?: () => void;
 }) {
   if (!canManage) return null;
 
   const isAvailable = product?.availabilityStatus === 'available';
   const isActive = product?.status === 'active';
+  const isArchived = product?.status === 'archived';
+  const mutationDisabled = disabled || isArchived;
 
   return (
     <div className="order-actions">
+      {isArchived && <span className="badge">مؤرشف</span>}
       <button
         type="button"
         className="order-btn order-btn-complete"
         disabled={disabled}
+        onClick={onImages}
+        title="إدارة صور المنتج"
+      >
+        الصور
+      </button>
+      <button
+        type="button"
+        className="order-btn order-btn-complete"
+        disabled={mutationDisabled}
         onClick={onEdit}
         title="تعديل بيانات المنتج"
       >
@@ -1846,7 +1986,7 @@ export function ProductActionButtons({
       <button
         type="button"
         className="order-btn order-btn-approve"
-        disabled={disabled}
+        disabled={mutationDisabled}
         onClick={onPrice}
         title="تعديل السعر"
       >
@@ -1855,7 +1995,7 @@ export function ProductActionButtons({
       <button
         type="button"
         className={isAvailable ? 'order-btn order-btn-reject' : 'order-btn order-btn-approve'}
-        disabled={disabled}
+        disabled={mutationDisabled}
         onClick={onToggleAvailability}
         title="تبديل التوفر"
       >
@@ -1864,12 +2004,228 @@ export function ProductActionButtons({
       <button
         type="button"
         className={isActive ? 'order-btn order-btn-cancel' : 'order-btn order-btn-approve'}
-        disabled={disabled}
+        disabled={mutationDisabled}
         onClick={onToggleStatus}
         title="تبديل الحالة"
       >
         {disabled ? 'جارٍ…' : isActive ? 'إيقاف مؤقت' : 'تنشيط'}
       </button>
+      {!isArchived && (
+        <button
+          type="button"
+          className="order-btn order-btn-reject"
+          disabled={mutationDisabled}
+          onClick={onArchive}
+          title="أرشفة المنتج"
+        >
+          {disabled ? 'جارٍ…' : 'أرشفة'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+export async function archiveProductAction(
+  productId: string,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; product: any; message: string }> {
+  const product = await fetcher(`/admin/products/${productId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'archived' }),
+  });
+  return { success: true, product, message: 'تمت أرشفة المنتج بنجاح' };
+}
+
+export async function uploadProductImageAction(
+  productId: string,
+  file: File,
+  isPrimary = false,
+  customFetch: typeof fetch = fetch,
+): Promise<{ success: boolean; image: any; message: string }> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('isPrimary', isPrimary ? 'true' : 'false');
+
+  const response = await customFetch(`${API_BASE}/admin/products/${productId}/images/upload`, {
+    method: 'POST',
+    credentials: 'include',
+    body: formData,
+  });
+  if (!response.ok) {
+    if (response.status === 401) {
+      throw new AuthError(401, 'انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+    }
+    if (response.status === 403) {
+      throw new AuthError(403, 'غير مصرح لك بتنفيذ هذه العملية (صلاحيات غير كافية)');
+    }
+    let message = `HTTP ${response.status}`;
+    try {
+      const errJson = await response.json();
+      if (errJson?.message) {
+        message = Array.isArray(errJson.message) ? errJson.message.join('، ') : String(errJson.message);
+      }
+    } catch {
+      const text = await response.text().catch(() => '');
+      if (text) message = text;
+    }
+    throw new Error(message);
+  }
+  const image = await response.json();
+  return { success: true, image, message: 'تم رفع صورة المنتج بنجاح' };
+}
+
+export async function setPrimaryProductImageAction(
+  productId: string,
+  imageId: string,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; image: any; message: string }> {
+  const image = await fetcher(`/admin/products/${productId}/images/${imageId}/primary`, {
+    method: 'POST',
+  });
+  return { success: true, image, message: 'تم تعيين الصورة الأساسية بنجاح' };
+}
+
+export async function deleteProductImageAction(
+  productId: string,
+  imageId: string,
+  fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+): Promise<{ success: boolean; message: string }> {
+  await fetcher(`/admin/products/${productId}/images/${imageId}`, {
+    method: 'DELETE',
+  });
+  return { success: true, message: 'تم حذف الصورة بنجاح' };
+}
+
+export function ProductImagesPanel({
+  product,
+  canManage = false,
+  disabled = false,
+  onClose,
+  onUpload,
+  onSetPrimary,
+  onDelete,
+}: {
+  product: any;
+  canManage?: boolean;
+  disabled?: boolean;
+  onClose: () => void;
+  onUpload: (file: File, isPrimary: boolean) => void;
+  onSetPrimary: (imageId: string) => void;
+  onDelete: (imageId: string) => void;
+}) {
+  const images: any[] = Array.isArray(product?.images) ? product.images : [];
+  const isArchived = product?.status === 'archived';
+  const controlsDisabled = disabled || isArchived || !canManage;
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [isPrimary, setIsPrimary] = useState(images.length === 0);
+
+  return (
+    <div
+      className="panel"
+      style={{ marginBottom: 16, padding: 16, border: '1px solid #cbd5e1', borderRadius: 8 }}
+      aria-label="إدارة صور المنتج"
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <strong>صور المنتج: {product?.name}</strong>
+        <button type="button" className="link" onClick={onClose}>
+          إغلاق
+        </button>
+      </div>
+      {isArchived && (
+        <div className="alert error" style={{ marginBottom: 12 }}>
+          هذا المنتج مؤرشف ولا يمكن رفع أو تعديل أو حذف صوره.
+        </div>
+      )}
+      {images.length === 0 ? (
+        <div className="muted" style={{ marginBottom: 12 }}>
+          لا توجد صور لهذا المنتج حالياً.
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gap: 10, marginBottom: 16 }}>
+          {images.map((img) => (
+            <div
+              key={img.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: 8,
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {img.url && (
+                  <img
+                    src={img.url}
+                    alt={product?.name ?? 'product'}
+                    style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 4 }}
+                  />
+                )}
+                <div>
+                  <div style={{ fontSize: '0.85rem' }}>{img.storageKey}</div>
+                  {img.isPrimary && <span className="badge">الصورة الأساسية</span>}
+                </div>
+              </div>
+              {canManage && !isArchived && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {!img.isPrimary && (
+                    <button
+                      type="button"
+                      className="order-btn order-btn-approve"
+                      disabled={controlsDisabled}
+                      onClick={() => onSetPrimary(img.id)}
+                    >
+                      تعيين كأساسية
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="order-btn order-btn-reject"
+                    disabled={controlsDisabled}
+                    onClick={() => onDelete(img.id)}
+                  >
+                    حذف
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {canManage && !isArchived && (
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            disabled={controlsDisabled}
+            onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
+          />
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <input
+              type="checkbox"
+              checked={isPrimary}
+              disabled={controlsDisabled}
+              onChange={(e) => setIsPrimary(e.target.checked)}
+            />
+            <span>تعيين كصورة أساسية</span>
+          </label>
+          <button
+            type="button"
+            className="order-btn order-btn-approve"
+            disabled={controlsDisabled || !selectedFile}
+            onClick={() => {
+              if (selectedFile) {
+                onUpload(selectedFile, isPrimary);
+                setSelectedFile(null);
+              }
+            }}
+          >
+            {disabled ? 'جارٍ الرفع…' : 'رفع صورة'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

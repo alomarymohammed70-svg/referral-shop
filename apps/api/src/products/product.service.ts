@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
 import type { RequestContext } from '../auth/auth.types.js';
 import { pageArgs } from '../common/pagination.js';
@@ -22,19 +22,21 @@ export class ProductService {
     private readonly storage: ProductStorageService,
   ) {}
 
-  listPublic(limit = 50, offset = 0) {
+  async listPublic(limit = 50, offset = 0) {
     const page = pageArgs(limit, offset);
-    return this.repository.listPublic(page.limit, page.offset);
+    const items = await this.repository.listPublic(page.limit, page.offset);
+    return items.map((item) => this.withImageUrls(item));
   }
 
-  listAdmin(limit = 50, offset = 0) {
+  async listAdmin(limit = 50, offset = 0) {
     const page = pageArgs(limit, offset);
-    return this.repository.listAdmin(page.limit, page.offset);
+    const items = await this.repository.listAdmin(page.limit, page.offset);
+    return items.map((item) => this.withImageUrls(item));
   }
 
   async listAdminPaged(limit = 50, offset = 0) {
     const page = pageArgs(limit, offset);
-    const items = await this.repository.listAdmin(page.limit, page.offset);
+    const items = await this.listAdmin(page.limit, page.offset);
     return {
       items,
       limit: page.limit,
@@ -46,7 +48,7 @@ export class ProductService {
   async getPublic(id: string) {
     const product = await this.repository.findPublicById(id);
     if (!product) throw new NotFoundException('Product not found');
-    return product;
+    return this.withImageUrls(product);
   }
 
   async create(dto: CreateProductDto, actorUserId: string, context: RequestContext) {
@@ -63,7 +65,7 @@ export class ProductService {
   }
 
   async update(id: string, dto: UpdateProductDto, actorUserId: string, context: RequestContext) {
-    const before = await this.repository.findById(id);
+    const before = await this.assertNotArchived(id);
     if (!before) throw new NotFoundException('Product not found');
     const product = await this.repository.updateProduct(id, dto, actorUserId);
     await this.audit.record({
@@ -111,6 +113,7 @@ export class ProductService {
     actorUserId: string,
     context: RequestContext,
   ) {
+    await this.assertNotArchived(productId);
     const result = await this.repository.createPriceVersion(productId, dto, actorUserId);
     if (result.closedPriceId) {
       await this.audit.record({
@@ -139,6 +142,7 @@ export class ProductService {
     actorUserId: string,
     context: RequestContext,
   ) {
+    await this.assertNotArchived(productId);
     await this.storage.assertKeyAvailable(dto.storageKey);
     const image = await this.repository.addImage(productId, dto);
     await this.audit.record({
@@ -159,7 +163,7 @@ export class ProductService {
         ...context,
       });
     }
-    return image;
+    return this.attachImageUrl(image);
   }
 
   async uploadAndAddImage(
@@ -168,8 +172,7 @@ export class ProductService {
     actorUserId: string,
     context: RequestContext,
   ) {
-    const existing = await this.repository.findById(productId);
-    if (!existing) throw new NotFoundException('Product not found');
+    await this.assertNotArchived(productId);
 
     const stored = await this.storage.putProductImage({
       productId,
@@ -220,6 +223,7 @@ export class ProductService {
     actorUserId: string,
     context: RequestContext,
   ) {
+    await this.assertNotArchived(productId);
     const deleted = await this.repository.removeImage(productId, imageId);
     if (deleted?.storageKey) {
       try {
@@ -245,6 +249,7 @@ export class ProductService {
     actorUserId: string,
     context: RequestContext,
   ) {
+    await this.assertNotArchived(productId);
     const image = await this.repository.setPrimaryImage(productId, imageId);
     await this.audit.record({
       actorUserId,
@@ -254,7 +259,7 @@ export class ProductService {
       metadata: { productId },
       ...context,
     });
-    return image;
+    return this.attachImageUrl(image);
   }
 
   async reorderImages(
@@ -263,6 +268,7 @@ export class ProductService {
     actorUserId: string,
     context: RequestContext,
   ) {
+    await this.assertNotArchived(productId);
     const images = await this.repository.reorderImages(productId, dto);
     await this.audit.record({
       actorUserId,
@@ -272,6 +278,29 @@ export class ProductService {
       metadata: { imageIds: dto.imageIds },
       ...context,
     });
-    return images;
+    return images.map((image) => this.attachImageUrl(image));
+  }
+
+  private async assertNotArchived(productId: string) {
+    if (typeof this.repository?.findById !== 'function') return undefined;
+    const product = await this.repository.findById(productId);
+    if (!product) throw new NotFoundException('Product not found');
+    if (product.status === 'archived') {
+      throw new ConflictException('Archived products cannot be modified');
+    }
+    return product;
+  }
+
+  private attachImageUrl<T extends { storageKey: string }>(image: T): T & { url?: string } {
+    if (typeof this.storage?.getPublicUrl !== 'function') return image;
+    return { ...image, url: this.storage.getPublicUrl(image.storageKey) };
+  }
+
+  private withImageUrls<T extends { images?: Array<{ storageKey: string }> }>(product: T): T {
+    if (!Array.isArray(product.images)) return product;
+    return {
+      ...product,
+      images: product.images.map((image) => this.attachImageUrl(image)),
+    };
   }
 }
