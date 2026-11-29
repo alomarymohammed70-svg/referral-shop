@@ -1,3 +1,12 @@
+export const ALL_ROLES = [
+  'user',
+  'order_employee',
+  'finance_employee',
+  'product_manager',
+  'system_manager',
+  'system_owner',
+] as const;
+
 export const ADMIN_ROLES = [
   'order_employee',
   'finance_employee',
@@ -104,6 +113,11 @@ export function hasAdjustmentMutateRole(roles?: string[] | null): boolean {
 export function hasWithdrawalManageRole(roles?: string[] | null): boolean {
   if (!roles || !Array.isArray(roles)) return false;
   return roles.some((role) => (WITHDRAWAL_MANAGE_ROLES as readonly string[]).includes(role));
+}
+
+export function hasRoleManageRole(roles?: string[] | null): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  return roles.includes('system_owner');
 }
 
 export const YEMEN_COUNTRY_CODE = '+967';

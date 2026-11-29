@@ -8,9 +8,10 @@ import {
 } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
-import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
+import type { AuthenticatedUser, RequestContext, RoleKey } from '../auth/auth.types.js';
 import { decimalToCents } from '../commissions/commission.policy.js';
 import { DatabaseService } from '../database/database.service.js';
+import { ALLOWED_ROLES } from './admin.dto.js';
 import { pageArgs } from './pagination.js';
 
 @Injectable()
@@ -87,7 +88,12 @@ export class AdminService {
 
   async userProfile(id: string) {
     const user = await this.db.query(
-      `SELECT id, phone_number_e164, status, referral_code, referred_by_user_id, created_at, updated_at FROM users WHERE id = $1`,
+      `SELECT u.id, u.phone_number_e164, u.status, u.referral_code, u.referred_by_user_id, u.created_at, u.updated_at,
+        COALESCE(array_agg(ur.role_key) FILTER (WHERE ur.role_key IS NOT NULL), '{}') AS roles
+       FROM users u
+       LEFT JOIN user_roles ur ON ur.user_id = u.id
+       WHERE u.id = $1
+       GROUP BY u.id`,
       [id],
     );
     if (!user.rows[0]) throw new NotFoundException('User not found');
@@ -113,7 +119,7 @@ export class AdminService {
         [id],
       ),
       this.db.query(
-        `SELECT id, action, entity_type, entity_id, metadata, created_at FROM audit_logs WHERE actor_user_id = $1 OR entity_id = $1 ORDER BY created_at DESC LIMIT 100`,
+        `SELECT id, action, entity_type, entity_id, metadata, created_at FROM audit_logs WHERE actor_user_id = $1 OR entity_id = $1::text ORDER BY created_at DESC LIMIT 100`,
         [id],
       ),
     ]);
@@ -177,6 +183,122 @@ export class AdminService {
       return updated.rows[0];
     });
     return result;
+  }
+
+  async assignRole(
+    targetUserId: string,
+    role: string,
+    reason: string | undefined,
+    actor: AuthenticatedUser,
+    context: RequestContext,
+  ) {
+    if (!actor.roles.includes('system_owner')) {
+      throw new ForbiddenException('Only system_owner can assign roles');
+    }
+    if (!(ALLOWED_ROLES as readonly string[]).includes(role)) {
+      throw new BadRequestException('Invalid role');
+    }
+    const validRole = role as RoleKey;
+    const trimmedReason = reason?.trim() || undefined;
+
+    return this.db.transaction(async (client) => {
+      const targetUser = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE id = $1 FOR UPDATE`,
+        [targetUserId],
+      );
+      if (!targetUser.rows[0]) throw new NotFoundException('User not found');
+
+      const current = await client.query<{ role_key: RoleKey }>(
+        `SELECT role_key FROM user_roles WHERE user_id = $1 ORDER BY role_key FOR UPDATE`,
+        [targetUserId],
+      );
+      const before = current.rows.map((r) => r.role_key);
+      if (before.includes(validRole)) {
+        return { userId: targetUserId, role: validRole, roles: before, changed: false };
+      }
+
+      await client.query(
+        `INSERT INTO user_roles (user_id, role_key, assigned_by_user_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, role_key) DO NOTHING`,
+        [targetUserId, validRole, actor.id],
+      );
+      const after = [...before, validRole].sort();
+      await this.audit.recordWithClient(client, {
+        actorUserId: actor.id,
+        action: 'user.role_assigned',
+        entityType: 'user',
+        entityId: targetUserId,
+        metadata: {
+          role: validRole,
+          before,
+          after,
+          ...(trimmedReason ? { reason: trimmedReason } : {}),
+        },
+        ...context,
+      });
+      return { userId: targetUserId, role: validRole, roles: after, changed: true };
+    });
+  }
+
+  async removeRole(
+    targetUserId: string,
+    role: string,
+    actor: AuthenticatedUser,
+    context: RequestContext,
+  ) {
+    if (!actor.roles.includes('system_owner')) {
+      throw new ForbiddenException('Only system_owner can remove roles');
+    }
+    if (!(ALLOWED_ROLES as readonly string[]).includes(role)) {
+      throw new BadRequestException('Invalid role');
+    }
+    const validRole = role as RoleKey;
+
+    return this.db.transaction(async (client) => {
+      const targetUser = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE id = $1 FOR UPDATE`,
+        [targetUserId],
+      );
+      if (!targetUser.rows[0]) throw new NotFoundException('User not found');
+
+      const current = await client.query<{ role_key: RoleKey }>(
+        `SELECT role_key FROM user_roles WHERE user_id = $1 ORDER BY role_key FOR UPDATE`,
+        [targetUserId],
+      );
+      const before = current.rows.map((r) => r.role_key);
+      if (!before.includes(validRole)) {
+        return { userId: targetUserId, role: validRole, roles: before, changed: false };
+      }
+
+      if (validRole === 'system_owner') {
+        const owners = await client.query<{ user_id: string }>(
+          `SELECT user_id FROM user_roles WHERE role_key = 'system_owner' FOR UPDATE`,
+        );
+        if (owners.rows.length <= 1) {
+          throw new ConflictException('Cannot remove the last system_owner');
+        }
+      }
+
+      await client.query(`DELETE FROM user_roles WHERE user_id = $1 AND role_key = $2`, [
+        targetUserId,
+        validRole,
+      ]);
+      const after = before.filter((r) => r !== validRole);
+      await this.audit.recordWithClient(client, {
+        actorUserId: actor.id,
+        action: 'user.role_removed',
+        entityType: 'user',
+        entityId: targetUserId,
+        metadata: {
+          role: validRole,
+          before,
+          after,
+        },
+        ...context,
+      });
+      return { userId: targetUserId, role: validRole, roles: after, changed: true };
+    });
   }
 
   listOrders(limit = 50, offset = 0) {

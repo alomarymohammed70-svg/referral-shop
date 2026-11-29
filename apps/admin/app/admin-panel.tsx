@@ -2,9 +2,11 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ALL_ROLES,
   API_BASE,
   AuthError,
   CurrentUser,
+  ROLE_LABELS,
   formatRoleLabels,
   getCurrentUser,
   hasAdminRole,
@@ -12,6 +14,7 @@ import {
   hasAdjustmentViewRole,
   hasAdjustmentCreateRole,
   hasAdjustmentMutateRole,
+  hasRoleManageRole,
   hasWithdrawalManageRole,
   logoutAdmin,
 } from './auth';
@@ -96,6 +99,7 @@ export default function AdminPanel({
   const [showCreateProduct, setShowCreateProduct] = useState(false);
   const [showCreateAdjustment, setShowCreateAdjustment] = useState(false);
   const [selectedWithdrawal, setSelectedWithdrawal] = useState<any | null>(null);
+  const [selectedUser, setSelectedUser] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [pageLimit, setPageLimit] = useState(20);
@@ -152,6 +156,7 @@ export default function AdminPanel({
   useEffect(() => {
     if (authStatus === 'authenticated') {
       setPageOffset(0);
+      setSelectedUser(null);
       void load(section, section === 'users' ? search : '', 0, pageLimit);
     }
   }, [section, authStatus]);
@@ -219,6 +224,101 @@ export default function AdminPanel({
         return;
       }
       setError(e instanceof Error ? e.message : 'تعذر تنفيذ العملية');
+    }
+  }
+
+  async function loadUserDetails(userId: string) {
+    if (actionLoadingId) return;
+    setActionLoadingId(userId);
+    setError('');
+    try {
+      const profile = await api(`/admin/users/${userId}`);
+      setSelectedUser(profile);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تحميل تفاصيل المستخدم');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleAssignRole(userId: string, role: string) {
+    if (actionLoadingId) return;
+    if (!(ALL_ROLES as readonly string[]).includes(role)) {
+      setError('الدور المحدد غير صالح');
+      return;
+    }
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function' &&
+      !window.confirm(`هل أنت متأكد من منح الدور "${ROLE_LABELS[role] ?? role}" لهذا المستخدم؟`)
+    ) {
+      return;
+    }
+    setActionLoadingId(userId);
+    setError('');
+    setSuccessMessage('');
+    try {
+      await api(`/admin/users/${userId}/roles`, {
+        method: 'POST',
+        body: JSON.stringify({ role }),
+      });
+      setSuccessMessage(`تم منح الدور "${ROLE_LABELS[role] ?? role}" بنجاح`);
+      const [profile] = await Promise.all([
+        api(`/admin/users/${userId}`),
+        load('users', search, pageOffset, pageLimit),
+      ]);
+      setSelectedUser(profile);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر منح الدور');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function handleRemoveRole(userId: string, role: string) {
+    if (actionLoadingId) return;
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.confirm === 'function' &&
+      !window.confirm(`هل أنت متأكد من إزالة الدور "${ROLE_LABELS[role] ?? role}" من هذا المستخدم؟`)
+    ) {
+      return;
+    }
+    setActionLoadingId(userId);
+    setError('');
+    setSuccessMessage('');
+    try {
+      await api(`/admin/users/${userId}/roles/${encodeURIComponent(role)}`, {
+        method: 'DELETE',
+      });
+      setSuccessMessage(`تمت إزالة الدور "${ROLE_LABELS[role] ?? role}" بنجاح`);
+      const [profile] = await Promise.all([
+        api(`/admin/users/${userId}`),
+        load('users', search, pageOffset, pageLimit),
+      ]);
+      setSelectedUser(profile);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر إزالة الدور');
+    } finally {
+      setActionLoadingId(null);
     }
   }
 
@@ -861,6 +961,11 @@ export default function AdminPanel({
               data={data}
               currentUser={currentUser}
               onUserStatus={updateUser}
+              selectedUser={selectedUser}
+              onSelectUser={loadUserDetails}
+              onCloseUser={() => setSelectedUser(null)}
+              onAssignRole={handleAssignRole}
+              onRemoveRole={handleRemoveRole}
               onRead={markRead}
               onOrderAction={handleOrderAction}
               onWithdrawalAction={handleWithdrawalAction}
@@ -954,6 +1059,11 @@ export function RenderSection({
   data,
   currentUser,
   onUserStatus,
+  selectedUser,
+  onSelectUser,
+  onCloseUser,
+  onAssignRole,
+  onRemoveRole,
   onRead,
   onOrderAction,
   onWithdrawalAction,
@@ -969,6 +1079,11 @@ export function RenderSection({
   data: any;
   currentUser?: CurrentUser | null | undefined;
   onUserStatus: (id: string, status: 'active' | 'suspended') => void;
+  selectedUser?: any | null | undefined;
+  onSelectUser?: ((id: string) => void) | undefined;
+  onCloseUser?: (() => void) | undefined;
+  onAssignRole?: ((id: string, role: string) => void) | undefined;
+  onRemoveRole?: ((id: string, role: string) => void) | undefined;
   onRead: (id: string) => void;
   onOrderAction?: ((id: string, action: 'approve' | 'reject' | 'complete' | 'cancel') => void) | undefined;
   onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer' | 'fail') => void) | undefined;
@@ -1034,14 +1149,29 @@ export function RenderSection({
         />
       </Panel>
     );
-  if (section === 'users')
+  if (section === 'users') {
+    const canManageRoles = hasRoleManageRole(currentUser?.roles);
     return (
       <Panel title="دليل المستخدمين">
+        {selectedUser && (
+          <UserDetailsPanel
+            profile={selectedUser}
+            canManageRoles={canManageRoles}
+            disabled={actionLoadingId === selectedUser?.user?.id}
+            onClose={() => onCloseUser?.()}
+            onAssignRole={(role) => onAssignRole?.(selectedUser.user.id, role)}
+            onRemoveRole={(role) => onRemoveRole?.(selectedUser.user.id, role)}
+          />
+        )}
         <Table
-          rows={pagedRows}
+          rows={pagedRows.map((row) => ({
+            ...row,
+            roles_display: formatRoleLabels(row?.roles),
+          }))}
           columns={[
             'phone_number_e164',
             'status',
+            'roles_display',
             'referral_code',
             'sponsor_referral_code',
             'referral_count',
@@ -1053,23 +1183,38 @@ export function RenderSection({
             const actorIsSystemOwner =
               Array.isArray(currentUser?.roles) &&
               currentUser.roles.includes('system_owner');
-            if (targetIsSystemOwner && currentUser && !actorIsSystemOwner) {
-              return <span className="muted">محمي (مالك النظام)</span>;
-            }
+            const isBusy = actionLoadingId === row.id;
             return (
-              <button
-                className="link"
-                onClick={() =>
-                  onUserStatus(row.id, row.status === 'active' ? 'suspended' : 'active')
-                }
-              >
-                {row.status === 'active' ? 'تعطيل' : 'تفعيل'}
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="link"
+                  disabled={isBusy}
+                  onClick={() => onSelectUser?.(row.id)}
+                >
+                  {canManageRoles ? 'تفاصيل / الأدوار' : 'تفاصيل'}
+                </button>
+                {targetIsSystemOwner && currentUser && !actorIsSystemOwner ? (
+                  <span className="muted">محمي (مالك النظام)</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="link"
+                    disabled={isBusy}
+                    onClick={() =>
+                      onUserStatus(row.id, row.status === 'active' ? 'suspended' : 'active')
+                    }
+                  >
+                    {row.status === 'active' ? 'تعطيل' : 'تفعيل'}
+                  </button>
+                )}
+              </div>
             );
           }}
         />
       </Panel>
     );
+  }
   if (section === 'orders')
     return (
       <Panel title={sectionsLabel(section)}>
@@ -2315,7 +2460,108 @@ export function columnLabel(value: string) {
         rejection_reason: 'سبب الرفض',
         ledger_entry_id: 'قيد الأستاذ',
         adjustment_id: 'معرف التسوية',
+        roles_display: 'الأدوار',
       } as Record<string, string>
     )[value] ?? value
+  );
+}
+
+export function UserDetailsPanel({
+  profile,
+  canManageRoles = false,
+  disabled = false,
+  onClose,
+  onAssignRole,
+  onRemoveRole,
+}: {
+  profile: any;
+  canManageRoles?: boolean;
+  disabled?: boolean;
+  onClose: () => void;
+  onAssignRole: (role: string) => void;
+  onRemoveRole: (role: string) => void;
+}) {
+  const user = profile?.user ?? {};
+  const roles: string[] = Array.isArray(user?.roles) ? user.roles : [];
+  const availableToAdd = ALL_ROLES.filter((role) => !roles.includes(role));
+  const [selectedRole, setSelectedRole] = useState<string>(availableToAdd[0] ?? '');
+
+  useEffect(() => {
+    setSelectedRole(availableToAdd[0] ?? '');
+  }, [user?.id, roles.join(',')]);
+
+  return (
+    <div
+      className="panel"
+      style={{ marginBottom: 16, padding: 16, border: '1px solid #cbd5e1', borderRadius: 8 }}
+      aria-label="تفاصيل المستخدم وإدارة الأدوار"
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <strong>تفاصيل المستخدم: {user.phone_number_e164 ?? user.id}</strong>
+        <button type="button" className="link" onClick={onClose}>
+          إغلاق
+        </button>
+      </div>
+      <div style={{ display: 'grid', gap: 8, marginBottom: 12, fontSize: '0.9rem' }}>
+        <div>الحالة: <strong>{user.status}</strong></div>
+        <div>رمز الإحالة: <strong>{user.referral_code}</strong></div>
+        <div>الأدوار الحالية: <strong>{formatRoleLabels(roles)}</strong></div>
+      </div>
+      {canManageRoles ? (
+        <div style={{ display: 'grid', gap: 10 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            {roles.map((role) => (
+              <span
+                key={role}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 6,
+                  background: '#f1f5f9',
+                }}
+              >
+                <span>{ROLE_LABELS[role] ?? role}</span>
+                <button
+                  type="button"
+                  className="link"
+                  disabled={disabled}
+                  onClick={() => onRemoveRole(role)}
+                >
+                  إزالة
+                </button>
+              </span>
+            ))}
+          </div>
+          {availableToAdd.length > 0 && (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                aria-label="اختيار دور لإضافته"
+                disabled={disabled}
+                value={selectedRole}
+                onChange={(e) => setSelectedRole(e.target.value)}
+              >
+                {availableToAdd.map((role) => (
+                  <option key={role} value={role}>
+                    {ROLE_LABELS[role] ?? role}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="order-btn order-btn-approve"
+                disabled={disabled || !selectedRole}
+                onClick={() => selectedRole && onAssignRole(selectedRole)}
+              >
+                إضافة دور
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="muted">إدارة الأدوار متاحة لمالك النظام (system_owner) فقط.</div>
+      )}
+    </div>
   );
 }

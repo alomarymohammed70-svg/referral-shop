@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   Param,
@@ -17,7 +18,7 @@ import { Roles } from '../auth/roles.decorator.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { SessionGuard, type AuthenticatedRequest } from '../auth/session.guard.js';
 import { AdminService } from './admin.service.js';
-import { AdjustmentDto, ReasonDto, RejectAdjustmentDto } from './admin.dto.js';
+import { AdjustmentDto, AssignRoleDto, ReasonDto, RejectAdjustmentDto } from './admin.dto.js';
 
 const managers = ['system_manager', 'system_owner'] as const;
 const finance = ['finance_employee', 'system_manager', 'system_owner'] as const;
@@ -46,15 +47,29 @@ export class AdminController {
   ) {
     return this.admin.listUsers(search, Number(limit), Number(offset));
   }
-  @Get('users/:id') @Roles(...managers) user(@Param('id') id: string) {
+  @Get('users/:id') @Roles(...managers) user(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.admin.userProfile(id);
   }
   @Patch('users/:id/status') @Roles(...managers) status(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ReasonDto,
     @Req() req: AuthenticatedRequest,
   ) {
     return this.admin.setUserStatus(id, dto.status, dto.reason, req.user!, context(req));
+  }
+  @Post('users/:id/roles') @Roles('system_owner') assignRole(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: AssignRoleDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.admin.assignRole(id, dto.role, dto.reason, req.user!, context(req));
+  }
+  @Delete('users/:id/roles/:role') @Roles('system_owner') removeRole(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('role') role: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.admin.removeRole(id, role, req.user!, context(req));
   }
 
   @Get('commissions') @Roles(...finance) commissions(

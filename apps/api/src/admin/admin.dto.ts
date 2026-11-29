@@ -1,4 +1,24 @@
-import { IsIn, IsString, IsUUID, Matches, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength, MinLength } from 'class-validator';
+import type { RoleKey } from '../auth/auth.types.js';
+
+export const ALLOWED_ROLES = [
+  'user',
+  'order_employee',
+  'finance_employee',
+  'product_manager',
+  'system_manager',
+  'system_owner',
+] as const;
+
+export class AssignRoleDto {
+  @IsIn(ALLOWED_ROLES)
+  role!: RoleKey;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
 
 export class ReasonDto {
   @IsIn(['active', 'suspended'])
