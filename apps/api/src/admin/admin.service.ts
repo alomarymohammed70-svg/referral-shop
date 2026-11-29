@@ -74,7 +74,7 @@ export class AdminService {
        FROM users u LEFT JOIN users sponsor ON sponsor.id = u.referred_by_user_id
        LEFT JOIN user_roles ur ON ur.user_id = u.id
        WHERE ($1::text IS NULL OR u.phone_number_e164 ILIKE '%' || $1 || '%' OR u.referral_code ILIKE '%' || $1 || '%')
-       GROUP BY u.id, sponsor.referral_code ORDER BY u.created_at DESC LIMIT $2 OFFSET $3`,
+       GROUP BY u.id, sponsor.referral_code ORDER BY u.created_at DESC, u.id DESC LIMIT $2 OFFSET $3`,
       [term, page.limit, page.offset],
     );
     return {
@@ -197,7 +197,7 @@ export class AdminService {
     const page = pageArgs(limit, offset);
     return this.db
       .query(
-        `SELECT c.*, b.phone_number_e164 AS beneficiary_phone, s.phone_number_e164 AS source_phone FROM commissions c JOIN users b ON b.id = c.beneficiary_user_id JOIN users s ON s.id = c.source_user_id ORDER BY c.created_at DESC LIMIT $1 OFFSET $2`,
+        `SELECT c.*, b.phone_number_e164 AS beneficiary_phone, s.phone_number_e164 AS source_phone FROM commissions c JOIN users b ON b.id = c.beneficiary_user_id JOIN users s ON s.id = c.source_user_id ORDER BY c.created_at DESC, c.id DESC LIMIT $1 OFFSET $2`,
         [page.limit, page.offset],
       )
       .then((r) => ({
@@ -225,7 +225,7 @@ export class AdminService {
   async wallets(limit = 50, offset = 0) {
     const page = pageArgs(limit, offset);
     const result = await this.db.query(
-      `SELECT wa.*, u.phone_number_e164 FROM wallet_accounts wa JOIN users u ON u.id = wa.user_id ORDER BY wa.updated_at DESC LIMIT $1 OFFSET $2`,
+      `SELECT wa.*, u.phone_number_e164 FROM wallet_accounts wa JOIN users u ON u.id = wa.user_id ORDER BY wa.updated_at DESC, wa.user_id DESC LIMIT $1 OFFSET $2`,
       [page.limit, page.offset],
     );
     return {
@@ -257,7 +257,7 @@ export class AdminService {
          LEFT JOIN users cu ON cu.id = la.created_by
          LEFT JOIN users au ON au.id = la.approved_by
          LEFT JOIN users ru ON ru.id = la.rejected_by
-         ORDER BY la.created_at DESC
+         ORDER BY la.created_at DESC, la.id DESC
          LIMIT $1 OFFSET $2`,
         [page.limit, page.offset],
       )
@@ -276,7 +276,7 @@ export class AdminService {
         `SELECT al.*, u.phone_number_e164, COALESCE(array_agg(ur.role_key) FILTER (WHERE ur.role_key IS NOT NULL), '{}') roles
       FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_user_id LEFT JOIN user_roles ur ON ur.user_id = al.actor_user_id
       WHERE ($1::uuid IS NULL OR al.actor_user_id = $1) AND ($2::text IS NULL OR al.action ILIKE '%' || $2 || '%')
-        AND ($3::text IS NULL OR al.entity_type = $3) GROUP BY al.id, u.phone_number_e164 ORDER BY al.created_at DESC LIMIT $4 OFFSET $5`,
+        AND ($3::text IS NULL OR al.entity_type = $3) GROUP BY al.id, u.phone_number_e164 ORDER BY al.created_at DESC, al.id DESC LIMIT $4 OFFSET $5`,
         [
           filters.actor || null,
           filters.action || null,

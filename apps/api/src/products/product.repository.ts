@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { pageArgs } from '../common/pagination.js';
 import { DatabaseService } from '../database/database.service.js';
 import type {
   AddProductImageDto,
@@ -19,21 +20,27 @@ import type {
 export class ProductRepository {
   constructor(private readonly database: DatabaseService) {}
 
-  async listPublic(): Promise<ProductDetails[]> {
+  async listPublic(limit = 50, offset = 0): Promise<ProductDetails[]> {
+    const page = pageArgs(limit, offset);
     const result = await this.database.query<ProductRow>(
       `SELECT * FROM products
        WHERE status = 'active' AND availability_status = 'available'
-       ORDER BY updated_at DESC, id DESC`,
+       ORDER BY updated_at DESC, id DESC
+       LIMIT $1 OFFSET $2`,
+      [page.limit, page.offset],
     );
-    return Promise.all(result.rows.map((row) => this.loadDetails(row)));
+    return this.loadDetailsBatch(result.rows);
   }
 
-  async listAdmin(): Promise<ProductDetails[]> {
+  async listAdmin(limit = 50, offset = 0): Promise<ProductDetails[]> {
+    const page = pageArgs(limit, offset);
     const result = await this.database.query<ProductRow>(
       `SELECT * FROM products
-       ORDER BY updated_at DESC, id DESC`,
+       ORDER BY updated_at DESC, id DESC
+       LIMIT $1 OFFSET $2`,
+      [page.limit, page.offset],
     );
-    return Promise.all(result.rows.map((row) => this.loadDetails(row)));
+    return this.loadDetailsBatch(result.rows);
   }
 
   async findPublicById(id: string): Promise<ProductDetails | undefined> {
@@ -210,24 +217,53 @@ export class ProductRepository {
     });
   }
 
-  private async loadDetails(row: ProductRow): Promise<ProductDetails> {
-    const [images, price] = await Promise.all([
+  private async loadDetailsBatch(rows: ProductRow[]): Promise<ProductDetails[]> {
+    if (rows.length === 0) return [];
+    const productIds = rows.map((row) => row.id);
+    const [imagesResult, pricesResult] = await Promise.all([
       this.database.query<ImageRow>(
-        'SELECT * FROM product_images WHERE product_id = $1 ORDER BY sort_order, created_at, id',
-        [row.id],
+        `SELECT * FROM product_images
+         WHERE product_id = ANY($1::uuid[])
+         ORDER BY product_id, sort_order, created_at, id`,
+        [productIds],
       ),
       this.database.query<PriceRow>(
-        `SELECT * FROM product_price_versions
-         WHERE product_id = $1 AND valid_from <= now() AND (valid_to IS NULL OR valid_to > now())
-         ORDER BY valid_from DESC LIMIT 1`,
-        [row.id],
+        `SELECT DISTINCT ON (product_id) *
+         FROM product_price_versions
+         WHERE product_id = ANY($1::uuid[])
+           AND valid_from <= now()
+           AND (valid_to IS NULL OR valid_to > now())
+         ORDER BY product_id, valid_from DESC`,
+        [productIds],
       ),
     ]);
-    return {
+
+    const imagesByProduct = new Map<string, ProductImageRecord[]>();
+    for (const imageRow of imagesResult.rows) {
+      const list = imagesByProduct.get(imageRow.product_id);
+      const mapped = mapImage(imageRow);
+      if (list) {
+        list.push(mapped);
+      } else {
+        imagesByProduct.set(imageRow.product_id, [mapped]);
+      }
+    }
+
+    const priceByProduct = new Map<string, ProductPriceRecord>();
+    for (const priceRow of pricesResult.rows) {
+      priceByProduct.set(priceRow.product_id, mapPrice(priceRow));
+    }
+
+    return rows.map((row) => ({
       ...mapProduct(row),
-      images: images.rows.map(mapImage),
-      currentPrice: price.rows[0] ? mapPrice(price.rows[0]) : null,
-    };
+      images: imagesByProduct.get(row.id) ?? [],
+      currentPrice: priceByProduct.get(row.id) ?? null,
+    }));
+  }
+
+  private async loadDetails(row: ProductRow): Promise<ProductDetails> {
+    const [details] = await this.loadDetailsBatch([row]);
+    return details!;
   }
 
   private async assertProduct(client: PoolClient, productId: string): Promise<void> {

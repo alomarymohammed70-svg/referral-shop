@@ -1,4 +1,4 @@
-import { Controller, Get, Req, UseGuards } from '@nestjs/common';
+import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { SessionGuard, type AuthenticatedRequest } from '../auth/session.guard.js';
 import { CommissionService } from '../commissions/commission.service.js';
@@ -41,7 +41,11 @@ export class CommissionController {
 
   @Get()
   @ApiOperation({ summary: 'List commissions belonging to the authenticated user' })
-  list(@Req() request: AuthenticatedRequest) {
-    return this.commissions.listForUser(request.user!.id);
+  list(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.commissions.listForUser(request.user!.id, Number(limit), Number(offset));
   }
 }

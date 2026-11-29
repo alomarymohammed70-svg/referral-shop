@@ -1,6 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
 import type { RequestContext } from '../auth/auth.types.js';
+import { pageArgs } from '../common/pagination.js';
 import {
   AddProductImageDto,
   CreateProductDto,
@@ -21,12 +22,25 @@ export class ProductService {
     private readonly storage: ProductStorageService,
   ) {}
 
-  listPublic() {
-    return this.repository.listPublic();
+  listPublic(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    return this.repository.listPublic(page.limit, page.offset);
   }
 
-  listAdmin() {
-    return this.repository.listAdmin();
+  listAdmin(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    return this.repository.listAdmin(page.limit, page.offset);
+  }
+
+  async listAdminPaged(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    const items = await this.repository.listAdmin(page.limit, page.offset);
+    return {
+      items,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: items.length === page.limit,
+    };
   }
 
   async getPublic(id: string) {

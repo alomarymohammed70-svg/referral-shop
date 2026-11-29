@@ -1,4 +1,14 @@
-import { Body, Controller, Get, Headers, Param, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyRequest } from 'fastify';
 import { Roles } from '../auth/roles.decorator.js';
@@ -31,8 +41,12 @@ export class WithdrawalController {
 
   @Get()
   @ApiOperation({ summary: 'List withdrawals belonging to the authenticated user' })
-  list(@Req() request: AuthenticatedRequest) {
-    return this.withdrawals.listMine(request.user!.id);
+  list(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.withdrawals.listMine(request.user!.id, Number(limit), Number(offset));
   }
 
   @Get(':id')
@@ -51,8 +65,8 @@ export class WithdrawalAdminController {
   constructor(private readonly withdrawals: WithdrawalService) {}
 
   @Get()
-  list() {
-    return this.withdrawals.listAdmin();
+  list(@Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.withdrawals.listAdminPaged(Number(limit), Number(offset));
   }
 
   @Get(':id')

@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { pageArgs } from '../common/pagination.js';
 import {
   checkTransitionIdempotency,
   recordTransitionIdempotency,
@@ -132,12 +133,13 @@ export class OrderRepository {
     }
   }
 
-  async listForUser(userId: string): Promise<OrderRecord[]> {
+  async listForUser(userId: string, limit = 50, offset = 0): Promise<OrderRecord[]> {
+    const page = pageArgs(limit, offset);
     const result = await this.database.query<OrderRow>(
-      'SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC, id DESC',
-      [userId],
+      'SELECT * FROM orders WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3',
+      [userId, page.limit, page.offset],
     );
-    return Promise.all(result.rows.map((row) => this.loadOrder(row)));
+    return this.loadOrdersBatch(result.rows);
   }
 
   async findForUser(userId: string, orderId: string): Promise<OrderRecord | undefined> {
@@ -148,11 +150,13 @@ export class OrderRepository {
     return result.rows[0] ? this.loadOrder(result.rows[0]) : undefined;
   }
 
-  async listForAdmin(): Promise<OrderRecord[]> {
+  async listForAdmin(limit = 50, offset = 0): Promise<OrderRecord[]> {
+    const page = pageArgs(limit, offset);
     const result = await this.database.query<OrderRow>(
-      'SELECT * FROM orders ORDER BY created_at DESC, id DESC',
+      'SELECT * FROM orders ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2',
+      [page.limit, page.offset],
     );
-    return Promise.all(result.rows.map((row) => this.loadOrder(row)));
+    return this.loadOrdersBatch(result.rows);
   }
 
   async findById(orderId: string): Promise<OrderRecord | undefined> {
@@ -266,12 +270,34 @@ export class OrderRepository {
     return result.rows[0];
   }
 
-  private async loadOrder(row: OrderRow): Promise<OrderRecord> {
-    const items = await this.database.query<ItemRow>(
-      'SELECT * FROM order_items WHERE order_id = $1 ORDER BY created_at, id',
-      [row.id],
+  private async loadOrdersBatch(rows: OrderRow[]): Promise<OrderRecord[]> {
+    if (rows.length === 0) return [];
+    const orderIds = rows.map((row) => row.id);
+    const itemsResult = await this.database.query<ItemRow>(
+      `SELECT * FROM order_items
+       WHERE order_id = ANY($1::uuid[])
+       ORDER BY order_id, created_at, id`,
+      [orderIds],
     );
-    return { ...mapOrder(row), items: items.rows.map(mapItem) };
+    const itemsByOrder = new Map<string, OrderItemRecord[]>();
+    for (const itemRow of itemsResult.rows) {
+      const mapped = mapItem(itemRow);
+      const list = itemsByOrder.get(itemRow.order_id);
+      if (list) {
+        list.push(mapped);
+      } else {
+        itemsByOrder.set(itemRow.order_id, [mapped]);
+      }
+    }
+    return rows.map((row) => ({
+      ...mapOrder(row),
+      items: itemsByOrder.get(row.id) ?? [],
+    }));
+  }
+
+  private async loadOrder(row: OrderRow): Promise<OrderRecord> {
+    const [order] = await this.loadOrdersBatch([row]);
+    return order!;
   }
 }
 

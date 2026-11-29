@@ -56,6 +56,25 @@ export async function api(path: string, init?: RequestInit) {
   return response.json();
 }
 
+export function buildAdminSectionPath(
+  target: Section,
+  query: string,
+  limit: number,
+  offset: number,
+): string {
+  if (target === 'dashboard') return '/admin/dashboard';
+  const safeLimit = Math.min(Math.max(Math.floor(limit), 1), 100);
+  const safeOffset = Math.max(Math.floor(offset), 0);
+  const params = new URLSearchParams({
+    limit: String(safeLimit),
+    offset: String(safeOffset),
+  });
+  if (target === 'users' && query.trim()) {
+    params.set('search', query.trim());
+  }
+  return `/admin/${target}?${params.toString()}`;
+}
+
 export default function AdminPanel({
   initialSection = 'dashboard',
   initialUser = null,
@@ -79,7 +98,11 @@ export default function AdminPanel({
   const [selectedWithdrawal, setSelectedWithdrawal] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [pageLimit, setPageLimit] = useState(20);
+  const [pageOffset, setPageOffset] = useState(0);
   const pendingTransferKeysRef = useRef(new WithdrawalTransferIdempotencyStore());
+  const requestSeqRef = useRef(0);
+  const inFlightRequestRef = useRef<string | null>(null);
   const sections: { id: Section; label: string; path: string }[] = [
     { id: 'dashboard', label: 'نظرة عامة', path: '/dashboard' },
     { id: 'users', label: 'المستخدمون', path: '/users' },
@@ -128,29 +151,32 @@ export default function AdminPanel({
 
   useEffect(() => {
     if (authStatus === 'authenticated') {
-      void load(section);
+      setPageOffset(0);
+      void load(section, section === 'users' ? search : '', 0, pageLimit);
     }
   }, [section, authStatus]);
 
-  async function load(target: Section, query = '') {
+  async function load(
+    target: Section,
+    query = search,
+    offset = pageOffset,
+    limit = pageLimit,
+  ) {
+    const path = buildAdminSectionPath(target, query, limit, offset);
+    if (inFlightRequestRef.current === path) return;
+    inFlightRequestRef.current = path;
+    const seq = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     setSuccessMessage('');
     try {
-      const path =
-        target === 'dashboard'
-          ? '/admin/dashboard'
-          : target === 'products'
-            ? '/admin/products'
-            : target === 'ledger-adjustments'
-              ? '/admin/ledger-adjustments'
-              : target === 'audit'
-                ? '/admin/audit'
-                : target === 'notifications'
-                  ? '/admin/notifications'
-                  : `/admin/${target}${target === 'users' && query ? `?search=${encodeURIComponent(query)}` : ''}`;
-      setData(await api(path));
+      const response = await api(path);
+      if (seq !== requestSeqRef.current) return;
+      setData(response);
+      setPageOffset(Math.max(Math.floor(offset), 0));
+      setPageLimit(Math.min(Math.max(Math.floor(limit), 1), 100));
     } catch (e: unknown) {
+      if (seq !== requestSeqRef.current) return;
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
         setCurrentUser(null);
@@ -163,7 +189,12 @@ export default function AdminPanel({
       }
       setError(e instanceof Error ? e.message : 'تعذر تحميل البيانات');
     } finally {
-      setLoading(false);
+      if (inFlightRequestRef.current === path) {
+        inFlightRequestRef.current = null;
+      }
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
@@ -813,7 +844,13 @@ export default function AdminPanel({
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="بحث بالهاتف أو referral code"
               />
-              <button onClick={() => void load('users', search)}>بحث</button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void load('users', search, 0, pageLimit)}
+              >
+                بحث
+              </button>
             </div>
           )}
           {loading ? (
@@ -835,6 +872,76 @@ export default function AdminPanel({
               canManageProducts={hasProductRole(currentUser?.roles)}
               actionLoadingId={actionLoadingId}
             />
+          )}
+          {section !== 'dashboard' && (
+            <div className="toolbar" aria-label="التنقل بين الصفحات" style={{ marginTop: 16 }}>
+              <button
+                type="button"
+                disabled={loading || pageOffset === 0}
+                onClick={() =>
+                  void load(
+                    section,
+                    section === 'users' ? search : '',
+                    Math.max(pageOffset - pageLimit, 0),
+                    pageLimit,
+                  )
+                }
+              >
+                السابق
+              </button>
+              <span style={{ alignSelf: 'center', fontSize: '0.9rem' }}>
+                صفحة {Math.floor(pageOffset / pageLimit) + 1}
+              </span>
+              <button
+                type="button"
+                disabled={
+                  loading ||
+                  !(Array.isArray(data)
+                    ? data.length === pageLimit
+                    : Boolean(data?.hasMore))
+                }
+                onClick={() =>
+                  void load(
+                    section,
+                    section === 'users' ? search : '',
+                    pageOffset + pageLimit,
+                    pageLimit,
+                  )
+                }
+              >
+                التالي
+              </button>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <span>عدد العناصر:</span>
+                <select
+                  aria-label="عدد العناصر في الصفحة"
+                  disabled={loading}
+                  value={pageLimit}
+                  onChange={(e) => {
+                    const nextLimit = Math.min(Math.max(Number(e.target.value), 1), 100);
+                    void load(section, section === 'users' ? search : '', 0, nextLimit);
+                  }}
+                >
+                  <option value={20}>20</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() =>
+                  void load(
+                    section,
+                    section === 'users' ? search : '',
+                    pageOffset,
+                    pageLimit,
+                  )
+                }
+              >
+                تحديث
+              </button>
+            </div>
           )}
         </div>
       </section>

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
 import { CommissionService } from '../commissions/commission.service.js';
+import { pageArgs } from '../common/pagination.js';
 import {
   hashTransitionPayload,
   normalizeTransitionIdempotencyKey,
@@ -57,8 +58,9 @@ export class OrderService {
     return result.order;
   }
 
-  listMine(userId: string) {
-    return this.repository.listForUser(userId);
+  listMine(userId: string, limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    return this.repository.listForUser(userId, page.limit, page.offset);
   }
 
   async getMine(userId: string, orderId: string) {
@@ -67,8 +69,20 @@ export class OrderService {
     return order;
   }
 
-  listAdmin() {
-    return this.repository.listForAdmin();
+  listAdmin(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    return this.repository.listForAdmin(page.limit, page.offset);
+  }
+
+  async listAdminPaged(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    const items = await this.repository.listForAdmin(page.limit, page.offset);
+    return {
+      items,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: items.length === page.limit,
+    };
   }
 
   async approve(

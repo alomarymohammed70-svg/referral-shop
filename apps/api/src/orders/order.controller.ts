@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Headers, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyRequest } from 'fastify';
 import { Roles } from '../auth/roles.decorator.js';
@@ -26,8 +37,12 @@ export class OrderController {
 
   @Get()
   @ApiOperation({ summary: 'List only the current user orders' })
-  list(@Req() request: AuthenticatedRequest) {
-    return this.orders.listMine(request.user!.id);
+  list(
+    @Req() request: AuthenticatedRequest,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
+  ) {
+    return this.orders.listMine(request.user!.id, Number(limit), Number(offset));
   }
 
   @Get(':id')
@@ -47,8 +62,8 @@ export class OrderAdminController {
 
   @Get()
   @ApiOperation({ summary: 'List orders for order administration' })
-  list() {
-    return this.orders.listAdmin();
+  list(@Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.orders.listAdminPaged(Number(limit), Number(offset));
   }
 
   @Post(':id/approve')

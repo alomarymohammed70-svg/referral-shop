@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
+import { pageArgs } from '../common/pagination.js';
 import { DatabaseService } from '../database/database.service.js';
 import { LedgerService } from '../ledger/ledger.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
@@ -152,7 +153,12 @@ export class CommissionService {
     });
   }
 
-  async listForUser(userId: string): Promise<CommissionReadModel[]> {
+  async listForUser(
+    userId: string,
+    limit = 50,
+    offset = 0,
+  ): Promise<CommissionReadModel[]> {
+    const page = pageArgs(limit, offset);
     const result = await this.database.query<CommissionReadRow>(
       `SELECT c.*, o.order_number, le.created_at AS ledger_created_at
        FROM commissions c
@@ -160,8 +166,9 @@ export class CommissionService {
        LEFT JOIN ledger_entries le
          ON le.reference_type = 'COMMISSION' AND le.reference_id = c.id
        WHERE c.beneficiary_user_id = $1
-       ORDER BY c.created_at DESC, c.id DESC`,
-      [userId],
+       ORDER BY c.created_at DESC, c.id DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, page.limit, page.offset],
     );
     return result.rows.map((row) => ({
       id: row.id,

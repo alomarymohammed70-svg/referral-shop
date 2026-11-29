@@ -10,6 +10,7 @@ import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
 import { decimalToCents, centsToDecimal } from '../commissions/commission.policy.js';
+import { pageArgs } from '../common/pagination.js';
 import {
   checkTransitionIdempotency,
   recordTransitionIdempotency,
@@ -218,10 +219,11 @@ export class WithdrawalService {
     });
   }
 
-  async listMine(userId: string): Promise<WithdrawalRecord[]> {
+  async listMine(userId: string, limit = 50, offset = 0): Promise<WithdrawalRecord[]> {
+    const page = pageArgs(limit, offset);
     const result = await this.database.query<WithdrawalRow>(
-      `SELECT * FROM withdrawals WHERE user_id = $1 ORDER BY created_at DESC, id DESC`,
-      [userId],
+      `SELECT * FROM withdrawals WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3`,
+      [userId, page.limit, page.offset],
     );
     return result.rows.map(mapWithdrawal);
   }
@@ -236,15 +238,29 @@ export class WithdrawalService {
     return mapWithdrawal(row);
   }
 
-  listAdmin(): Promise<WithdrawalRecord[]> {
+  listAdmin(limit = 50, offset = 0): Promise<WithdrawalRecord[]> {
+    const page = pageArgs(limit, offset);
     return this.database
       .query<WithdrawalRow>(
         `SELECT w.*, u.phone_number_e164
          FROM withdrawals w
          JOIN users u ON u.id = w.user_id
-         ORDER BY w.created_at DESC, w.id DESC`,
+         ORDER BY w.created_at DESC, w.id DESC
+         LIMIT $1 OFFSET $2`,
+        [page.limit, page.offset],
       )
       .then((result) => result.rows.map(mapWithdrawal));
+  }
+
+  async listAdminPaged(limit = 50, offset = 0) {
+    const page = pageArgs(limit, offset);
+    const items = await this.listAdmin(page.limit, page.offset);
+    return {
+      items,
+      limit: page.limit,
+      offset: page.offset,
+      hasMore: items.length === page.limit,
+    };
   }
 
   async getAdmin(withdrawalId: string): Promise<WithdrawalRecord> {

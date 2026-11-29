@@ -1,4 +1,15 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiCookieAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyRequest } from 'fastify';
 import { Roles } from '../auth/roles.decorator.js';
@@ -22,8 +33,8 @@ export class ProductPublicController {
 
   @Get()
   @ApiOperation({ summary: 'List publicly available products' })
-  list() {
-    return this.products.listPublic();
+  list(@Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.products.listPublic(Number(limit), Number(offset));
   }
 
   @Get(':id')
@@ -43,8 +54,8 @@ export class ProductAdminController {
 
   @Get()
   @ApiOperation({ summary: 'List all products for administrators' })
-  list() {
-    return this.products.listAdmin();
+  list(@Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.products.listAdminPaged(Number(limit), Number(offset));
   }
 
   @Post()
