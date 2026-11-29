@@ -9,6 +9,11 @@ import { createHash } from 'node:crypto';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
 import { CommissionService } from '../commissions/commission.service.js';
+import {
+  hashTransitionPayload,
+  normalizeTransitionIdempotencyKey,
+  type TransitionAction,
+} from '../common/transition-idempotency.js';
 import { CancelOrderDto, CreateOrderDto, RejectOrderDto } from './order.dto.js';
 import { OrderRepository } from './order.repository.js';
 import { allowedTransitions, type OrderRecord, type OrderStatus } from './order.types.js';
@@ -66,65 +71,68 @@ export class OrderService {
     return this.repository.listForAdmin();
   }
 
-  async approve(orderId: string, actorUserId: string, context: RequestContext) {
-    return this.transition(orderId, actorUserId, 'APPROVED', undefined, 'order.approved', context);
+  async approve(
+    orderId: string,
+    actorUserId: string,
+    context: RequestContext,
+    idempotencyKey?: string,
+  ) {
+    return this.transition(
+      orderId,
+      actorUserId,
+      'APPROVED',
+      undefined,
+      'order.approved',
+      context,
+      'approve',
+      idempotencyKey,
+    );
   }
 
-  async reject(orderId: string, dto: RejectOrderDto, actorUserId: string, context: RequestContext) {
-    return this.transition(orderId, actorUserId, 'REJECTED', dto.reason, 'order.rejected', context);
+  async reject(
+    orderId: string,
+    dto: RejectOrderDto,
+    actorUserId: string,
+    context: RequestContext,
+    idempotencyKey?: string,
+  ) {
+    return this.transition(
+      orderId,
+      actorUserId,
+      'REJECTED',
+      dto.reason,
+      'order.rejected',
+      context,
+      'reject',
+      idempotencyKey,
+    );
   }
 
-  async complete(orderId: string, actorUserId: string, context: RequestContext): Promise<OrderRecord> {
-    const current = await this.repository.findById(orderId);
-    if (!current) throw new NotFoundException('Order not found');
-    if (current.status === 'COMPLETED') {
-      return current;
-    }
-    if (!allowedTransitions[current.status].includes('COMPLETED')) {
-      throw new ConflictException(
-        `Cannot transition order from ${current.status} to COMPLETED`,
-      );
-    }
-    const updated = await this.repository.transitionWithCallback(
+  async complete(
+    orderId: string,
+    actorUserId: string,
+    context: RequestContext,
+    idempotencyKey?: string,
+  ): Promise<OrderRecord> {
+    return this.transition(
       orderId,
       actorUserId,
       'COMPLETED',
       undefined,
-      current.status,
-      async (client) => {
-        await this.audit.recordWithClient(client, {
-          actorUserId,
-          action: 'order.completed',
-          entityType: 'order',
-          entityId: orderId,
-          metadata: { from: current.status, to: 'COMPLETED', reason: undefined },
-          ...context,
-        });
-        if (!this.commissions) throw new Error('Commission service is not configured');
-        await this.commissions.distributeForCompletedOrderInTransaction(client, orderId);
-        if (this.notifications) {
-          await this.notifications.createWithClient(client, {
-            userId: current.userId,
-            type: 'order.completed',
-            title: 'Order completed',
-            body: `Order ${orderId} changed to COMPLETED`,
-            relatedEntityType: 'order',
-            relatedEntityId: orderId,
-          });
-        }
-      },
+      'order.completed',
+      context,
+      'complete',
+      idempotencyKey,
     );
-    if (!updated) {
-      const latest = await this.repository.findById(orderId);
-      if (latest?.status === 'COMPLETED') {
-        return latest;
-      }
-      throw new ConflictException('Order changed before transition could be applied');
-    }
-    return updated;
   }
 
-  async cancel(orderId: string, dto: CancelOrderDto, actorUserId: string, context: RequestContext) {
+  async cancel(
+    orderId: string,
+    dto: CancelOrderDto,
+    actorUserId: string,
+    context: RequestContext,
+    idempotencyKey?: string,
+  ) {
     return this.transition(
       orderId,
       actorUserId,
@@ -132,6 +140,8 @@ export class OrderService {
       dto.reason,
       'order.cancelled',
       context,
+      'cancel',
+      idempotencyKey,
     );
   }
 
@@ -142,22 +152,32 @@ export class OrderService {
     reason: string | undefined,
     auditAction: string,
     context: RequestContext,
+    action: TransitionAction,
+    idempotencyKey?: string,
   ): Promise<OrderRecord> {
+    const trimmedReason = reason?.trim();
+    if ((nextStatus === 'REJECTED' || nextStatus === 'CANCELLED') && !trimmedReason) {
+      throw new BadRequestException('A reason is required');
+    }
+    const key = normalizeTransitionIdempotencyKey(idempotencyKey);
+    const payloadFingerprint = hashTransitionPayload({
+      action,
+      orderId,
+      reason: trimmedReason ?? null,
+    });
     const current = await this.repository.findById(orderId);
     if (!current) throw new NotFoundException('Order not found');
-    if (!allowedTransitions[current.status].includes(nextStatus)) {
+    const isSameTargetStatus = current.status === nextStatus;
+    if (!isSameTargetStatus && !allowedTransitions[current.status].includes(nextStatus)) {
       throw new ConflictException(
         `Cannot transition order from ${current.status} to ${nextStatus}`,
       );
-    }
-    if ((nextStatus === 'REJECTED' || nextStatus === 'CANCELLED') && !reason?.trim()) {
-      throw new BadRequestException('A reason is required');
     }
     const updated = await this.repository.transitionWithCallback(
       orderId,
       actorUserId,
       nextStatus,
-      reason?.trim(),
+      trimmedReason,
       current.status,
       async (client) => {
         await this.audit.recordWithClient(client, {
@@ -165,7 +185,7 @@ export class OrderService {
           action: auditAction,
           entityType: 'order',
           entityId: orderId,
-          metadata: { from: current.status, to: nextStatus, reason: reason?.trim() },
+          metadata: { from: current.status, to: nextStatus, reason: trimmedReason },
           ...context,
         });
         if (nextStatus === 'COMPLETED') {
@@ -191,6 +211,7 @@ export class OrderService {
           }
         }
       },
+      { action, key, fingerprint: payloadFingerprint },
     );
     if (!updated) throw new ConflictException('Order changed before transition could be applied');
     return updated;

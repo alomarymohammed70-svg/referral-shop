@@ -10,6 +10,10 @@ import type { PoolClient } from 'pg';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthenticatedUser, RequestContext } from '../auth/auth.types.js';
 import { decimalToCents, centsToDecimal } from '../commissions/commission.policy.js';
+import {
+  checkTransitionIdempotency,
+  recordTransitionIdempotency,
+} from '../common/transition-idempotency.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationService } from '../notifications/notification.service.js';
 import type {
@@ -256,57 +260,102 @@ export class WithdrawalService {
     return mapWithdrawal(row);
   }
 
-  approve(
+  async approve(
     withdrawalId: string,
+    idempotencyKey: string | undefined,
     actorUserId: string,
     context: RequestContext,
   ): Promise<WithdrawalRecord> {
-    return this.database.transaction(async (client) => {
-      const row = await this.lockWithdrawal(client, withdrawalId);
-      if (row.status !== 'PENDING')
-        throw new ConflictException(`Cannot approve withdrawal from ${row.status}`);
-      await this.assertReservation(client, row.id);
-      const updated = await client.query<WithdrawalRow>(
-        `UPDATE withdrawals SET status = 'APPROVED', approved_at = now(), approved_by = $2, updated_at = now()
-         WHERE id = $1 AND status = 'PENDING' RETURNING *`,
-        [withdrawalId, actorUserId],
-      );
-      await this.audit.recordWithClient(client, {
-        actorUserId,
-        action: 'withdrawal.approved',
-        entityType: 'withdrawal',
-        entityId: withdrawalId,
-        metadata: { amount: row.amount },
-        ...context,
-      });
-      if (this.notifications) {
-        await this.notifications.createWithClient(client, {
-          userId: row.user_id,
-          type: 'withdrawal.approved',
-          title: 'Withdrawal approved',
-          body: `Withdrawal ${row.withdrawal_number} was approved`,
-          relatedEntityType: 'withdrawal',
-          relatedEntityId: withdrawalId,
+    const key = normalizeKey(idempotencyKey);
+    const fingerprint = hash({ action: 'approve', withdrawalId });
+    try {
+      return await this.database.transaction(async (client) => {
+        const row = await this.lockWithdrawal(client, withdrawalId);
+        const decision = await checkTransitionIdempotency(client, {
+          actorUserId,
+          entityType: 'withdrawal',
+          entityId: withdrawalId,
+          action: 'approve',
+          idempotencyKey: key,
+          fingerprint,
         });
+        if (decision === 'replay') {
+          return mapWithdrawal(row);
+        }
+        if (row.status !== 'PENDING')
+          throw new ConflictException(`Cannot approve withdrawal from ${row.status}`);
+        await this.assertReservation(client, row.id);
+        const updated = await client.query<WithdrawalRow>(
+          `UPDATE withdrawals SET status = 'APPROVED', approved_at = now(), approved_by = $2, updated_at = now()
+           WHERE id = $1 AND status = 'PENDING' RETURNING *`,
+          [withdrawalId, actorUserId],
+        );
+        await recordTransitionIdempotency(client, {
+          actorUserId,
+          entityType: 'withdrawal',
+          entityId: withdrawalId,
+          action: 'approve',
+          idempotencyKey: key,
+          fingerprint,
+          resultingStatus: 'APPROVED',
+        });
+        await this.audit.recordWithClient(client, {
+          actorUserId,
+          action: 'withdrawal.approved',
+          entityType: 'withdrawal',
+          entityId: withdrawalId,
+          metadata: { amount: row.amount },
+          ...context,
+        });
+        if (this.notifications) {
+          await this.notifications.createWithClient(client, {
+            userId: row.user_id,
+            type: 'withdrawal.approved',
+            title: 'Withdrawal approved',
+            body: `Withdrawal ${row.withdrawal_number} was approved`,
+            relatedEntityType: 'withdrawal',
+            relatedEntityId: withdrawalId,
+          });
+        }
+        return mapWithdrawal(updated.rows[0]!);
+      });
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException('Idempotency key was already used');
       }
-      return mapWithdrawal(updated.rows[0]!);
-    });
+      throw error;
+    }
   }
 
-  reject(
+  async reject(
     withdrawalId: string,
     dto: RejectWithdrawalDto,
+    idempotencyKey: string | undefined,
     actorUserId: string,
     context: RequestContext,
   ): Promise<WithdrawalRecord> {
-    return this.releaseReservation(
-      withdrawalId,
-      'PENDING',
-      actorUserId,
-      dto.reason.trim(),
-      'REJECTED',
-      context,
-    );
+    const reason = dto.reason?.trim() ?? '';
+    if (!reason) {
+      throw new BadRequestException('Rejection reason is required');
+    }
+    const key = normalizeKey(idempotencyKey);
+    const fingerprint = hash({ action: 'reject', withdrawalId, reason });
+    try {
+      return await this.releaseReservation(
+        withdrawalId,
+        'PENDING',
+        actorUserId,
+        reason,
+        'REJECTED',
+        context,
+        { key, fingerprint },
+      );
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException('Idempotency key was already used');
+      }
+      throw error;
+    }
   }
 
   async fail(
@@ -430,6 +479,19 @@ export class WithdrawalService {
   ): Promise<WithdrawalRecord> {
     return this.database.transaction(async (client) => {
       const row = await this.lockWithdrawal(client, withdrawalId);
+      if (finalStatus === 'REJECTED' && idempotency) {
+        const decision = await checkTransitionIdempotency(client, {
+          actorUserId,
+          entityType: 'withdrawal',
+          entityId: withdrawalId,
+          action: 'reject',
+          idempotencyKey: idempotency.key,
+          fingerprint: idempotency.fingerprint,
+        });
+        if (decision === 'replay') {
+          return mapWithdrawal(row);
+        }
+      }
       if (finalStatus === 'FAILED' && idempotency && row.status === 'FAILED') {
         if (
           row.fail_idempotency_key !== idempotency.key ||
@@ -503,6 +565,17 @@ export class WithdrawalService {
               ],
             };
       const updated = await client.query<WithdrawalRow>(update.query, update.values);
+      if (finalStatus === 'REJECTED' && idempotency) {
+        await recordTransitionIdempotency(client, {
+          actorUserId,
+          entityType: 'withdrawal',
+          entityId: withdrawalId,
+          action: 'reject',
+          idempotencyKey: idempotency.key,
+          fingerprint: idempotency.fingerprint,
+          resultingStatus: 'REJECTED',
+        });
+      }
       await this.audit.recordWithClient(client, {
         actorUserId,
         action: `withdrawal.${finalStatus.toLowerCase()}`,

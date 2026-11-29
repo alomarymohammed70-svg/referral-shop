@@ -91,6 +91,9 @@ suite('commission PostgreSQL transaction atomicity', () => {
       await pool.query('ALTER TABLE commissions ENABLE TRIGGER USER');
     }
     await pool.query('DELETE FROM orders WHERE id = ANY($1::uuid[])', [orderIds]);
+    await pool.query('DELETE FROM admin_transition_idempotency WHERE actor_user_id = ANY($1::uuid[])', [
+      userIds,
+    ]);
     await pool.query('DELETE FROM users WHERE id = ANY($1::uuid[])', [userIds]);
     await database.onModuleDestroy();
     await pool.end();
@@ -105,7 +108,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
       new CommissionService(database, audit, new LedgerService(database, audit)),
     );
 
-    await service.complete(successOrderId, sponsorId, { requestId: 'commission-success' });
+    await service.complete(successOrderId, sponsorId, { requestId: 'commission-success' }, `pg-comp-${randomUUID()}`);
     const order = await pool!.query<{ status: string }>('SELECT status FROM orders WHERE id = $1', [
       successOrderId,
     ]);
@@ -133,7 +136,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
       new CommissionService(database, audit, new LedgerService(database, audit)),
     );
 
-    await expect(service.complete(cycleOrderId, cycleSponsorId, {})).rejects.toThrow(
+    await expect(service.complete(cycleOrderId, cycleSponsorId, {}, `pg-comp-${randomUUID()}`)).rejects.toThrow(
       'Referral cycle detected',
     );
     await expectNoCommittedCommission(cycleOrderId);
@@ -156,7 +159,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
     );
 
     await expect(
-      service.complete(auditFailureOrderId, sponsorId, { requestId: 'commission-audit-failure' }),
+      service.complete(auditFailureOrderId, sponsorId, { requestId: 'commission-audit-failure' }, `pg-comp-${randomUUID()}`),
     ).rejects.toThrow('commission audit failed');
     await expectNoCommittedCommission(auditFailureOrderId);
   });
@@ -193,7 +196,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
       audit,
       new CommissionService(database, audit, new LedgerService(database, audit)),
     );
-    await service.complete(soloOrder, soloBuyer, { requestId: 'solo-complete' });
+    await service.complete(soloOrder, soloBuyer, { requestId: 'solo-complete' }, `pg-comp-${randomUUID()}`);
 
     const count = await pool!.query<{ count: string }>(
       'SELECT COUNT(*)::text AS count FROM commissions WHERE order_id = $1',
@@ -231,7 +234,8 @@ suite('commission PostgreSQL transaction atomicity', () => {
     );
     const service = new OrderService(new OrderRepository(database), audit, commissionService);
 
-    const first = await service.complete(orderId, l1, { requestId: '4lvl-first' });
+    const completeKey4lvl = `pg-comp-4lvl-${randomUUID()}`;
+    const first = await service.complete(orderId, l1, { requestId: '4lvl-first' }, completeKey4lvl);
     expect(first.status).toBe('COMPLETED');
 
     const rows = await pool!.query<{
@@ -284,7 +288,7 @@ suite('commission PostgreSQL transaction atomicity', () => {
     expect(releasedEarly.some((r) => r.orderId === orderId)).toBe(false);
 
     // Repeated completion must be idempotent without modifying completed_at or duplicating commissions
-    const second = await service.complete(orderId, l1, { requestId: '4lvl-retry' });
+    const second = await service.complete(orderId, l1, { requestId: '4lvl-retry' }, completeKey4lvl);
     expect(second.status).toBe('COMPLETED');
     expect(second.completedAt?.toISOString()).toBe(first.completedAt?.toISOString());
     const afterRetryCount = await pool!.query<{ count: string }>(
@@ -309,14 +313,16 @@ suite('commission PostgreSQL transaction atomicity', () => {
       new CommissionService(database, audit, new LedgerService(database, audit)),
     );
 
-    const [resA, resB] = await Promise.all([
-      service.complete(orderId, l1, { requestId: 'conc-1' }),
-      service.complete(orderId, l1, { requestId: 'conc-2' }),
+    const results = await Promise.allSettled([
+      service.complete(orderId, l1, { requestId: 'conc-1' }, `pg-comp-${randomUUID()}`),
+      service.complete(orderId, l1, { requestId: 'conc-2' }, `pg-comp-${randomUUID()}`),
     ]);
 
-    expect(resA.status).toBe('COMPLETED');
-    expect(resB.status).toBe('COMPLETED');
-    expect(resA.completedAt?.toISOString()).toBe(resB.completedAt?.toISOString());
+    const fulfilled = results.filter((r): r is PromiseFulfilledResult<any> => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(fulfilled[0]!.value.status).toBe('COMPLETED');
 
     const commCount = await pool!.query<{ count: string }>(
       'SELECT COUNT(*)::text AS count FROM commissions WHERE order_id = $1',
@@ -347,8 +353,8 @@ suite('commission PostgreSQL transaction atomicity', () => {
       new LedgerService(database, audit),
     );
     const service = new OrderService(new OrderRepository(database), audit, commissionService);
-    await service.complete(orderId1, l1, {});
-    await service.complete(orderId2, l1, {});
+    await service.complete(orderId1, l1, {}, `pg-comp-${randomUUID()}`);
+    await service.complete(orderId2, l1, {}, `pg-comp-${randomUUID()}`);
 
     const c1 = (
       await pool!.query<{ id: string }>('SELECT id FROM commissions WHERE order_id = $1', [orderId1])

@@ -61,17 +61,22 @@ export class WithdrawalAdminController {
   }
 
   @Post(':id/approve')
-  approve(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.withdrawals.approve(id, request.user!.id, context(request));
+  approve(
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.withdrawals.approve(id, idempotencyKey, request.user!.id, context(request));
   }
 
   @Post(':id/reject')
   reject(
     @Param('id') id: string,
     @Body() dto: RejectWithdrawalDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.withdrawals.reject(id, dto, request.user!.id, context(request));
+    return this.withdrawals.reject(id, dto, idempotencyKey, request.user!.id, context(request));
   }
 
   @Post(':id/confirm-transfer')

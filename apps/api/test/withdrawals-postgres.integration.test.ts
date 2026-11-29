@@ -126,6 +126,7 @@ suite('withdrawals PostgreSQL integration', () => {
     const rejected = await service.reject(
       created.id,
       { reason: 'manual review failed' },
+      `rej-key-${randomUUID()}`,
       userId,
       {},
     );
@@ -136,7 +137,9 @@ suite('withdrawals PostgreSQL integration', () => {
       [created.id],
     );
     expect(credits.rows[0]!.count).toBe('1');
-    await expect(service.reject(created.id, { reason: 'retry' }, userId, {})).rejects.toThrow();
+    await expect(
+      service.reject(created.id, { reason: 'retry' }, `rej-key-other-${randomUUID()}`, userId, {}),
+    ).rejects.toThrow();
   });
 
   it('runs the complete balance cycle without a second debit', async () => {
@@ -147,7 +150,7 @@ suite('withdrawals PostgreSQL integration', () => {
       'w-key-cycle-reject',
       {},
     );
-    await service.reject(rejected.id, { reason: 'reject cycle' }, userId, {});
+    await service.reject(rejected.id, { reason: 'reject cycle' }, `rej-cycle-${randomUUID()}`, userId, {});
 
     const afterReject = await testClient!.query<{ balance: string }>(
       `SELECT available_balance::text AS balance FROM wallet_accounts WHERE user_id = $1`,
@@ -161,7 +164,7 @@ suite('withdrawals PostgreSQL integration', () => {
       'w-key-cycle-transfer',
       {},
     );
-    await service.approve(transferred.id, userId, {});
+    await service.approve(transferred.id, `app-key-${randomUUID()}`, userId, {});
     const result = await service.confirmTransfer(
       transferred.id,
       { transferReference: 'TR-1' },
@@ -196,7 +199,7 @@ suite('withdrawals PostgreSQL integration', () => {
   it('releases an APPROVED reservation on FAILED, but never after TRANSFERRED', async () => {
     const service = makeService();
     const failed = await service.create(createDto('10000.00'), authUser(), 'w-key-failed', {});
-    await service.approve(failed.id, userId, {});
+    await service.approve(failed.id, `app-key-${randomUUID()}`, userId, {});
     const failedResult = await service.fail(
       failed.id,
       { reason: 'transfer rejected by provider' },
@@ -238,8 +241,8 @@ suite('withdrawals PostgreSQL integration', () => {
     const service = makeService();
     const w1 = await service.create(createDto('10000.00'), authUser(), 'w-key-idem-1', {});
     const w2 = await service.create(createDto('10000.00'), authUser(), 'w-key-idem-2', {});
-    await service.approve(w1.id, userId, {});
-    await service.approve(w2.id, userId, {});
+    await service.approve(w1.id, `app-key-${randomUUID()}`, userId, {});
+    await service.approve(w2.id, `app-key-${randomUUID()}`, userId, {});
 
     const sharedKey = `transfer-idem-${randomUUID()}`;
     const first = await service.confirmTransfer(
@@ -277,7 +280,7 @@ suite('withdrawals PostgreSQL integration', () => {
       [userId],
     );
     const w = await service.create(createDto('10000.00'), authUser(), `w-key-p12-${randomUUID()}`, {});
-    await service.approve(w.id, userId, {});
+    await service.approve(w.id, `app-key-${randomUUID()}`, userId, {});
 
     const conc = await Promise.allSettled([
       service.fail(w.id, { reason: 'Provider outage A' }, `fail-conc-a-${randomUUID()}`, userId, {}),
@@ -304,7 +307,7 @@ suite('withdrawals PostgreSQL integration', () => {
 
     // Idempotent replay + different payload 409 using explicit key on a second withdrawal
     const w2 = await service.create(createDto('10000.00'), authUser(), `w-key-p12-b-${randomUUID()}`, {});
-    await service.approve(w2.id, userId, {});
+    await service.approve(w2.id, `app-key-${randomUUID()}`, userId, {});
     const explicitKey = `fail-idem-${randomUUID()}`;
     const f1 = await service.fail(w2.id, { reason: 'Timeout at bank' }, explicitKey, userId, {});
     const f2 = await service.fail(w2.id, { reason: 'Timeout at bank' }, explicitKey, userId, {});
@@ -314,6 +317,33 @@ suite('withdrawals PostgreSQL integration', () => {
       service.fail(w2.id, { reason: 'Different reason' }, explicitKey, userId, {}),
     ).rejects.toThrow(ConflictException);
     void winnerKey;
+  });
+
+  it('replays approve and reject idempotently and rejects key reuse with 409', async () => {
+    const service = makeService();
+    const wReject = await service.create(createDto('10000.00'), authUser(), `w-rej-${randomUUID()}`, {});
+    const rejKey = `rej-idem-${randomUUID()}`;
+    const r1 = await service.reject(wReject.id, { reason: 'Reject reason A' }, rejKey, userId, {});
+    const r2 = await service.reject(wReject.id, { reason: 'Reject reason A' }, rejKey, userId, {});
+    expect(r2.id).toBe(r1.id);
+    expect(r2.status).toBe('REJECTED');
+    await expect(
+      service.reject(wReject.id, { reason: 'Different reason B' }, rejKey, userId, {}),
+    ).rejects.toThrow(ConflictException);
+    const credits = await testClient!.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count FROM ledger_entries WHERE withdrawal_id = $1 AND direction = 'CREDIT'`,
+      [wReject.id],
+    );
+    expect(credits.rows[0]!.count).toBe('1');
+
+    const wApprove = await service.create(createDto('10000.00'), authUser(), `w-app-${randomUUID()}`, {});
+    const wOther = await service.create(createDto('10000.00'), authUser(), `w-oth-${randomUUID()}`, {});
+    const appKey = `app-idem-${randomUUID()}`;
+    const a1 = await service.approve(wApprove.id, appKey, userId, {});
+    const a2 = await service.approve(wApprove.id, appKey, userId, {});
+    expect(a2.id).toBe(a1.id);
+    expect(a2.status).toBe('APPROVED');
+    await expect(service.approve(wOther.id, appKey, userId, {})).rejects.toThrow(ConflictException);
   });
 });
 

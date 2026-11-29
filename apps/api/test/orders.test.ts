@@ -162,18 +162,18 @@ describe('order ownership and state machine', () => {
     ['cancel', 'CANCELLED', 'order.cancelled'],
   ])('allows PENDING -> %s and audits it', async (method, next, event) => {
     const { service, audit } = setup();
-    if (method === 'approve') await service.approve('order-1', 'employee-1', {});
+    if (method === 'approve') await service.approve('order-1', 'employee-1', {}, 'idem-approve-1');
     if (method === 'reject')
-      await service.reject('order-1', { reason: 'Invalid request' }, 'employee-1', {});
+      await service.reject('order-1', { reason: 'Invalid request' }, 'employee-1', {}, 'idem-reject-1');
     if (method === 'cancel')
-      await service.cancel('order-1', { reason: 'Customer cancelled' }, 'employee-1', {});
+      await service.cancel('order-1', { reason: 'Customer cancelled' }, 'employee-1', {}, 'idem-cancel-1');
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: event }));
     expect(next).toBeDefined();
   });
 
   it('allows APPROVED -> COMPLETED and emits the completion event without commission', async () => {
     const { service, audit } = setup(order('APPROVED'));
-    await service.complete('order-1', 'employee-1', {});
+    await service.complete('order-1', 'employee-1', {}, 'idem-complete-1');
     expect(audit.record).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'order.completed' }),
     );
@@ -183,22 +183,19 @@ describe('order ownership and state machine', () => {
   it('returns an already COMPLETED order idempotently without duplicate transition or commissions', async () => {
     const completed = { ...order('COMPLETED'), completedAt: new Date('2026-01-01T00:00:00.000Z') };
     const { service, repository, audit, commissions } = setup(completed);
-    const result = await service.complete('order-1', 'employee-1', {});
+    repository.transitionWithCallback.mockResolvedValueOnce(completed);
+    const result = await service.complete('order-1', 'employee-1', {}, 'idem-complete-replay');
     expect(result).toEqual(completed);
-    expect(repository.transitionWithCallback).not.toHaveBeenCalled();
     expect(commissions.distributeForCompletedOrderInTransaction).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();
   });
 
-  it('returns COMPLETED order when a concurrent completion commits first', async () => {
+  it('returns COMPLETED order when a concurrent completion commits first with same idempotency key', async () => {
     const completed = { ...order('COMPLETED'), completedAt: new Date('2026-01-01T00:00:00.000Z') };
     const { service, repository, audit } = setup(order('APPROVED'));
-    repository.findById
-      .mockResolvedValueOnce(order('APPROVED'))
-      .mockResolvedValueOnce(completed);
-    repository.transitionWithCallback.mockResolvedValueOnce(undefined);
+    repository.transitionWithCallback.mockResolvedValueOnce(completed);
 
-    const result = await service.complete('order-1', 'employee-1', {});
+    const result = await service.complete('order-1', 'employee-1', {}, 'idem-complete-conc');
     expect(result).toEqual(completed);
     expect(audit.record).not.toHaveBeenCalled();
   });
@@ -214,18 +211,18 @@ describe('order ownership and state machine', () => {
     const { service, repository } = setup(order(from));
     const call =
       to === 'APPROVED'
-        ? service.approve('order-1', 'employee-1', {})
+        ? service.approve('order-1', 'employee-1', {}, 'idem-inv-1')
         : to === 'COMPLETED'
-          ? service.complete('order-1', 'employee-1', {})
-          : service.cancel('order-1', { reason: 'Reason' }, 'employee-1', {});
+          ? service.complete('order-1', 'employee-1', {}, 'idem-inv-2')
+          : service.cancel('order-1', { reason: 'Reason' }, 'employee-1', {}, 'idem-inv-3');
     await expect(call).rejects.toThrow();
     expect(repository.transition).not.toHaveBeenCalled();
   });
 
   it('requires a reason when rejecting or cancelling', async () => {
     const { service } = setup();
-    await expect(service.reject('order-1', { reason: '' }, 'employee-1', {})).rejects.toThrow();
-    await expect(service.cancel('order-1', { reason: '' }, 'employee-1', {})).rejects.toThrow();
+    await expect(service.reject('order-1', { reason: '' }, 'employee-1', {}, 'idem-r1')).rejects.toThrow();
+    await expect(service.cancel('order-1', { reason: '' }, 'employee-1', {}, 'idem-c1')).rejects.toThrow();
   });
 });
 

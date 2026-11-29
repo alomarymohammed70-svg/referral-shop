@@ -68,6 +68,7 @@ describePostgres('orders PostgreSQL concurrency and idempotency', () => {
 
   afterAll(async () => {
     if (!pool) return;
+    await pool.query('DELETE FROM admin_transition_idempotency WHERE actor_user_id = $1', [userId]);
     await pool.query('DELETE FROM audit_logs WHERE actor_user_id = $1', [userId]);
     await pool.query(
       'DELETE FROM order_items WHERE order_id IN (SELECT id FROM orders WHERE user_id = $1)',
@@ -117,5 +118,51 @@ describePostgres('orders PostgreSQL concurrency and idempotency', () => {
       [userId, 'ABC123'],
     );
     expect(result.rows[0].quantity).toBe(2);
+  });
+
+  it('enforces idempotency on approve, reject, and cancel transitions in PostgreSQL', async () => {
+    const o1 = await service.create(
+      { items: [{ productId, quantity: 1 }] },
+      user,
+      `create-p13-a-${randomUUID()}`,
+      {},
+    );
+    const appKey = `ord-app-${randomUUID()}`;
+    const a1 = await service.approve(o1.id, userId, {}, appKey);
+    const a2 = await service.approve(o1.id, userId, {}, appKey);
+    expect(a2.id).toBe(a1.id);
+    expect(a2.status).toBe('APPROVED');
+
+    // Same key on different order -> 409
+    const o2 = await service.create(
+      { items: [{ productId, quantity: 1 }] },
+      user,
+      `create-p13-b-${randomUUID()}`,
+      {},
+    );
+    await expect(service.approve(o2.id, userId, {}, appKey)).rejects.toThrow();
+
+    // Reject replay + different reason 409
+    const rejKey = `ord-rej-${randomUUID()}`;
+    const r1 = await service.reject(o2.id, { reason: 'Out of stock' }, userId, {}, rejKey);
+    const r2 = await service.reject(o2.id, { reason: 'Out of stock' }, userId, {}, rejKey);
+    expect(r2.status).toBe(r1.status);
+    await expect(
+      service.reject(o2.id, { reason: 'Changed mind' }, userId, {}, rejKey),
+    ).rejects.toThrow();
+
+    // Cancel replay on APPROVED order
+    const o3 = await service.create(
+      { items: [{ productId, quantity: 1 }] },
+      user,
+      `create-p13-c-${randomUUID()}`,
+      {},
+    );
+    await service.approve(o3.id, userId, {}, `ord-app-c-${randomUUID()}`);
+    const canKey = `ord-can-${randomUUID()}`;
+    const c1 = await service.cancel(o3.id, { reason: 'Customer cancelled' }, userId, {}, canKey);
+    const c2 = await service.cancel(o3.id, { reason: 'Customer cancelled' }, userId, {}, canKey);
+    expect(c2.status).toBe(c1.status);
+    expect(c2.status).toBe('CANCELLED');
   });
 });

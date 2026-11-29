@@ -287,4 +287,64 @@ describe('INT-002-B — Admin Orders Lifecycle Actions', () => {
       }
     });
   });
+
+  describe('15-16. P1-3 Order Transition Idempotency-Key & Retry', () => {
+    it('15. sends Idempotency-Key header on order approve, reject, complete, and cancel', async () => {
+      for (const action of ['approve', 'reject', 'complete', 'cancel'] as const) {
+        let capturedHeaders: Record<string, string> = {};
+        globalThis.fetch = vi.fn().mockImplementation((_url, init) => {
+          capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ id: 'ord-1' }),
+          });
+        });
+        const reason = action === 'reject' || action === 'cancel' ? 'Valid reason' : undefined;
+        await executeOrderLifecycleAction('ord-1', action, reason, api, `key-${action}`);
+        expect(capturedHeaders['Idempotency-Key']).toBe(`key-${action}`);
+      }
+    });
+
+    it('16. preserves Idempotency-Key across retry after network timeout and surfaces 409 Conflict cleanly', async () => {
+      const sentKeys: string[] = [];
+      let attempt = 0;
+      globalThis.fetch = vi.fn().mockImplementation((_url, init) => {
+        attempt++;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        sentKeys.push(headers['Idempotency-Key']!);
+        if (attempt === 1) {
+          return Promise.reject(new Error('Network timeout'));
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 'ord-retry', status: 'COMPLETED' }),
+        });
+      });
+
+      await expect(
+        executeOrderLifecycleAction('ord-retry', 'complete', undefined, api, 'stable-ord-key'),
+      ).rejects.toThrow('Network timeout');
+
+      const res = await executeOrderLifecycleAction(
+        'ord-retry',
+        'complete',
+        undefined,
+        api,
+        'stable-ord-key',
+      );
+      expect(res.success).toBe(true);
+      expect(sentKeys).toEqual(['stable-ord-key', 'stable-ord-key']);
+
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 409,
+        text: async () => '{"statusCode":409,"message":"Idempotency key conflict"}',
+      });
+      await expect(
+        executeOrderLifecycleAction('ord-retry', 'complete', undefined, api, 'stable-ord-key'),
+      ).rejects.toThrow('Idempotency key conflict');
+    });
+  });
 });

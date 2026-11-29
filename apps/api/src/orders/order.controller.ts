@@ -53,8 +53,12 @@ export class OrderAdminController {
 
   @Post(':id/approve')
   @ApiOperation({ summary: 'Approve a pending order' })
-  approve(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.orders.approve(id, request.user!.id, context(request));
+  approve(
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.orders.approve(id, request.user!.id, context(request), idempotencyKey);
   }
 
   @Post(':id/reject')
@@ -62,15 +66,20 @@ export class OrderAdminController {
   reject(
     @Param('id') id: string,
     @Body() dto: RejectOrderDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.orders.reject(id, dto, request.user!.id, context(request));
+    return this.orders.reject(id, dto, request.user!.id, context(request), idempotencyKey);
   }
 
   @Post(':id/complete')
   @ApiOperation({ summary: 'Complete an approved order' })
-  complete(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-    return this.orders.complete(id, request.user!.id, context(request));
+  complete(
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.orders.complete(id, request.user!.id, context(request), idempotencyKey);
   }
 
   @Post(':id/cancel')
@@ -78,9 +87,10 @@ export class OrderAdminController {
   cancel(
     @Param('id') id: string,
     @Body() dto: CancelOrderDto,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.orders.cancel(id, dto, request.user!.id, context(request));
+    return this.orders.cancel(id, dto, request.user!.id, context(request), idempotencyKey);
   }
 }
 

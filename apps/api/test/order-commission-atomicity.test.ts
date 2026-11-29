@@ -96,9 +96,9 @@ function setup(options: { commissionFailure?: boolean; auditFailure?: boolean } 
 describe('order and commission transaction atomicity', () => {
   it('rolls back the order and all records when commission creation fails', async () => {
     const setupState = setup({ commissionFailure: true });
-    await expect(setupState.service.complete('order-atomic-1', 'employee-1', {})).rejects.toThrow(
-      'commission insert failed',
-    );
+    await expect(
+      setupState.service.complete('order-atomic-1', 'employee-1', {}, 'idem-atomic-1'),
+    ).rejects.toThrow('commission insert failed');
     expect(setupState.getState()).toBe('APPROVED');
     expect(setupState.commissionRows).toEqual([]);
     expect(setupState.auditRows).not.toContain('commission.created');
@@ -106,9 +106,9 @@ describe('order and commission transaction atomicity', () => {
 
   it('rolls back the order and commission when commission audit fails', async () => {
     const setupState = setup({ auditFailure: true });
-    await expect(setupState.service.complete('order-atomic-1', 'employee-1', {})).rejects.toThrow(
-      'audit insert failed',
-    );
+    await expect(
+      setupState.service.complete('order-atomic-1', 'employee-1', {}, 'idem-atomic-2'),
+    ).rejects.toThrow('audit insert failed');
     expect(setupState.getState()).toBe('APPROVED');
     expect(setupState.commissionRows).toEqual([]);
     expect(setupState.auditRows).not.toContain('commission.created');
@@ -116,7 +116,7 @@ describe('order and commission transaction atomicity', () => {
 
   it('commits the completed order, all commissions, and matching audits on success', async () => {
     const setupState = setup();
-    await setupState.service.complete('order-atomic-1', 'employee-1', {});
+    await setupState.service.complete('order-atomic-1', 'employee-1', {}, 'idem-atomic-3');
     expect(setupState.getState()).toBe('COMPLETED');
     expect(setupState.commissionRows).toEqual(['commission-1']);
     expect(setupState.auditRows).toEqual([

@@ -243,12 +243,25 @@ export default function AdminPanel({
       }
     }
 
+    const storeKey = `order:${id}:${action}`;
+    const idempotencyKey = pendingTransferKeysRef.current.getOrCreateKey(
+      storeKey,
+      reason ?? '',
+    );
+
     setActionLoadingId(id);
     setError('');
     setSuccessMessage('');
 
     try {
-      const res = await executeOrderLifecycleAction(id, action, reason, api);
+      const res = await executeOrderLifecycleAction(
+        id,
+        action,
+        reason,
+        api,
+        idempotencyKey,
+      );
+      pendingTransferKeysRef.current.clear(storeKey);
       setSuccessMessage(res.message);
       await load('orders');
     } catch (e: unknown) {
@@ -349,6 +362,16 @@ export default function AdminPanel({
       payload = { ...payload, idempotencyKey: key };
     }
 
+    if (action === 'approve' || action === 'reject') {
+      const key =
+        payload?.idempotencyKey?.trim() ||
+        pendingTransferKeysRef.current.getOrCreateKey(
+          `${id}:${action}`,
+          payload?.reason ?? '',
+        );
+      payload = { ...payload, idempotencyKey: key };
+    }
+
     setActionLoadingId(id);
     setError('');
     setSuccessMessage('');
@@ -357,8 +380,8 @@ export default function AdminPanel({
       const res = await executeWithdrawalLifecycleAction(id, action, payload, api);
       if (action === 'confirm-transfer') {
         pendingTransferKeysRef.current.clear(id);
-      } else if (action === 'fail') {
-        pendingTransferKeysRef.current.clear(`${id}:fail`);
+      } else if (action === 'fail' || action === 'approve' || action === 'reject') {
+        pendingTransferKeysRef.current.clear(`${id}:${action}`);
       }
       setSuccessMessage(res.message);
       setSelectedWithdrawal(null);
@@ -1148,6 +1171,7 @@ export async function executeOrderLifecycleAction(
   action: 'approve' | 'reject' | 'complete' | 'cancel',
   reason?: string,
   fetcher: (path: string, init?: RequestInit) => Promise<any> = api,
+  idempotencyKey = generateIdempotencyKey(),
 ): Promise<{ success: boolean; message: string }> {
   if (action === 'reject' || action === 'cancel') {
     if (!reason || !reason.trim()) {
@@ -1158,6 +1182,9 @@ export async function executeOrderLifecycleAction(
   const endpoint = `/admin/orders/${orderId}/${action}`;
   const init: RequestInit = {
     method: 'POST',
+    headers: {
+      'Idempotency-Key': idempotencyKey,
+    },
   };
 
   if (action === 'reject' || action === 'cancel') {
@@ -1391,30 +1418,25 @@ export async function executeWithdrawalLifecycleAction(
   }
 
   const endpoint = `/admin/withdrawals/${withdrawalId}/${action}`;
+  const idempotencyKey =
+    payload?.idempotencyKey?.trim() || generateIdempotencyKey();
   const init: RequestInit = {
     method: 'POST',
+    headers: {
+      'Idempotency-Key': idempotencyKey,
+    },
   };
 
   if (action === 'reject') {
     init.body = JSON.stringify({ reason: payload!.reason!.trim() });
   } else if (action === 'fail') {
     init.body = JSON.stringify({ reason: payload!.reason!.trim() });
-    const idempotencyKey =
-      payload?.idempotencyKey?.trim() || generateIdempotencyKey();
-    init.headers = {
-      'Idempotency-Key': idempotencyKey,
-    };
   } else if (action === 'confirm-transfer') {
     const body: Record<string, string> = {};
     if (payload?.transferReference?.trim()) {
       body.transferReference = payload.transferReference.trim();
     }
     init.body = JSON.stringify(body);
-    const idempotencyKey =
-      payload?.idempotencyKey?.trim() || generateIdempotencyKey();
-    init.headers = {
-      'Idempotency-Key': idempotencyKey,
-    };
   }
 
   await fetcher(endpoint, init);

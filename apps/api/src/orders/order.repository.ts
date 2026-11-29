@@ -1,5 +1,10 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import {
+  checkTransitionIdempotency,
+  recordTransitionIdempotency,
+  type TransitionAction,
+} from '../common/transition-idempotency.js';
 import { DatabaseService } from '../database/database.service.js';
 import type { CreateOrderItemDto } from './order.dto.js';
 import type { OrderItemRecord, OrderRecord, OrderStatus } from './order.types.js';
@@ -181,36 +186,73 @@ export class OrderRepository {
     reason: string | undefined,
     expectedStatus: OrderStatus | undefined,
     callback: (client: PoolClient, updated: OrderRow) => Promise<void>,
+    idempotency?: { action: TransitionAction; key: string; fingerprint: string },
   ): Promise<OrderRecord | undefined> {
-    const result = await this.database.transaction(async (client) => {
-      const existing = await client.query<OrderRow>(
-        'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
-        [orderId],
-      );
-      if (!existing.rows[0]) return undefined;
-      if (expectedStatus && existing.rows[0].status !== expectedStatus) return undefined;
-      const timestamps: Record<OrderStatus, string> = {
-        PENDING: '',
-        APPROVED: 'approved_at = now()',
-        REJECTED: 'rejected_at = now(), rejection_reason = $3',
-        COMPLETED: 'completed_at = now()',
-        CANCELLED: 'cancelled_at = now(), cancellation_reason = $3',
-      };
-      const usesReason = nextStatus === 'REJECTED' || nextStatus === 'CANCELLED';
-      const values = usesReason
-        ? [nextStatus, actorUserId, reason ?? null, orderId]
-        : [nextStatus, actorUserId, orderId];
-      const orderIdParameter = usesReason ? '$4' : '$3';
-      const updated = await client.query<OrderRow>(
-        `UPDATE orders SET status = $1, updated_by = $2, updated_at = now(), ${timestamps[nextStatus]}
-         WHERE id = ${orderIdParameter} RETURNING *`,
-        values,
-      );
-      const updatedRow = updated.rows[0];
-      if (updatedRow) await callback(client, updatedRow);
-      return updatedRow;
-    });
-    return result ? this.loadOrder(result) : undefined;
+    try {
+      const result = await this.database.transaction(async (client) => {
+        const existing = await client.query<OrderRow>(
+          'SELECT * FROM orders WHERE id = $1 FOR UPDATE',
+          [orderId],
+        );
+        if (!existing.rows[0]) return undefined;
+        if (idempotency) {
+          const decision = await checkTransitionIdempotency(client, {
+            actorUserId,
+            entityType: 'order',
+            entityId: orderId,
+            action: idempotency.action,
+            idempotencyKey: idempotency.key,
+            fingerprint: idempotency.fingerprint,
+          });
+          if (decision === 'replay') {
+            return existing.rows[0];
+          }
+          if (existing.rows[0].status === nextStatus) {
+            return undefined;
+          }
+        }
+        if (expectedStatus && existing.rows[0].status !== expectedStatus) return undefined;
+        const timestamps: Record<OrderStatus, string> = {
+          PENDING: '',
+          APPROVED: 'approved_at = now()',
+          REJECTED: 'rejected_at = now(), rejection_reason = $3',
+          COMPLETED: 'completed_at = now()',
+          CANCELLED: 'cancelled_at = now(), cancellation_reason = $3',
+        };
+        const usesReason = nextStatus === 'REJECTED' || nextStatus === 'CANCELLED';
+        const values = usesReason
+          ? [nextStatus, actorUserId, reason ?? null, orderId]
+          : [nextStatus, actorUserId, orderId];
+        const orderIdParameter = usesReason ? '$4' : '$3';
+        const updated = await client.query<OrderRow>(
+          `UPDATE orders SET status = $1, updated_by = $2, updated_at = now(), ${timestamps[nextStatus]}
+           WHERE id = ${orderIdParameter} RETURNING *`,
+          values,
+        );
+        const updatedRow = updated.rows[0];
+        if (updatedRow) {
+          await callback(client, updatedRow);
+          if (idempotency) {
+            await recordTransitionIdempotency(client, {
+              actorUserId,
+              entityType: 'order',
+              entityId: orderId,
+              action: idempotency.action,
+              idempotencyKey: idempotency.key,
+              fingerprint: idempotency.fingerprint,
+              resultingStatus: updatedRow.status,
+            });
+          }
+        }
+        return updatedRow;
+      });
+      return result ? this.loadOrder(result) : undefined;
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code === '23505') {
+        throw new ConflictException('Idempotency key was already used');
+      }
+      throw error;
+    }
   }
 
   private async findByUserAndKey(
