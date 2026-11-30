@@ -8,6 +8,7 @@ import {
   normalizePhoneNumber,
   registerUser,
   requestOtp,
+  resolveWebApiBase,
 } from './auth';
 
 describe('INT-003-A — Auth Helper & Client Integration', () => {
@@ -299,6 +300,48 @@ describe('INT-003-A — Auth Helper & Client Integration', () => {
       expect(capturedUrl).toBe('http://test-api/api/auth/logout');
       expect(capturedMethod).toBe('POST');
       expect(capturedCredentials).toBe('include');
+    });
+  });
+
+  describe('Phase 12-B — Production API URL Validation', () => {
+    it('fails in production when NEXT_PUBLIC_API_URL is missing', () => {
+      expect(() => resolveWebApiBase(undefined, 'production')).toThrow(
+        'NEXT_PUBLIC_API_URL must be explicitly configured in production',
+      );
+      expect(() => resolveWebApiBase('   ', 'production')).toThrow(
+        'NEXT_PUBLIC_API_URL must be explicitly configured in production',
+      );
+    });
+
+    it('fails in production when NEXT_PUBLIC_API_URL uses HTTP', () => {
+      expect(() => resolveWebApiBase('http://api.referralshop.com/api', 'production')).toThrow(
+        'NEXT_PUBLIC_API_URL must use HTTPS in production',
+      );
+    });
+
+    it('fails in production when NEXT_PUBLIC_API_URL points to localhost, 127.0.0.1, or ::1', () => {
+      expect(() => resolveWebApiBase('https://localhost:4000/api', 'production')).toThrow(
+        'NEXT_PUBLIC_API_URL must not point to localhost or loopback in production',
+      );
+      expect(() => resolveWebApiBase('https://127.0.0.1:4000/api', 'production')).toThrow(
+        'NEXT_PUBLIC_API_URL must not point to localhost or loopback in production',
+      );
+      expect(() => resolveWebApiBase('https://[::1]:4000/api', 'production')).toThrow(
+        'NEXT_PUBLIC_API_URL must not point to localhost or loopback in production',
+      );
+    });
+
+    it('accepts valid HTTPS URL in production and strips trailing slash', () => {
+      expect(resolveWebApiBase('https://api.referralshop.com/api/', 'production')).toBe(
+        'https://api.referralshop.com/api',
+      );
+    });
+
+    it('allows local development fallback in development/test', () => {
+      expect(resolveWebApiBase(undefined, 'development')).toBe('http://localhost:4000/api');
+      expect(resolveWebApiBase('http://localhost:4000/api', 'development')).toBe(
+        'http://localhost:4000/api',
+      );
     });
   });
 });
