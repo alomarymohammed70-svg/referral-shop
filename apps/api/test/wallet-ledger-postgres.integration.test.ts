@@ -96,37 +96,28 @@ suite('wallet and ledger PostgreSQL integration', () => {
   try {
     await pool.query(
       `DELETE FROM audit_logs WHERE entity_id IN
-       (SELECT id::text FROM ledger_entries WHERE commission_id = ANY($1::uuid[]))`,
-      [commissionIds],
+       (SELECT id::text FROM ledger_entries WHERE commission_id = ANY($1::uuid[]) OR user_id = $2)`,
+      [commissionIds, userId],
     );
-    await pool.query(
-      'ALTER TABLE ledger_entries DISABLE TRIGGER USER',
-    );
-
-    try {
-      await pool.query(
-        'DELETE FROM ledger_entries WHERE commission_id = ANY($1::uuid[])',
-        [commissionIds],
-      );
-    } finally {
-      await pool.query(
-        'ALTER TABLE ledger_entries ENABLE TRIGGER USER',
-      );
-    }
-
-    await pool.query(
-      'DELETE FROM wallet_accounts WHERE user_id = $1',
-      [userId],
-    );
-
+    await pool.query('ALTER TABLE ledger_entries DISABLE TRIGGER USER');
     await pool.query('ALTER TABLE commissions DISABLE TRIGGER USER');
+
     try {
+      await pool.query(
+        'DELETE FROM ledger_entries WHERE commission_id = ANY($1::uuid[]) OR user_id = $2',
+        [commissionIds, userId],
+      );
+      await pool.query(
+        'DELETE FROM wallet_accounts WHERE user_id = $1',
+        [userId],
+      );
       await pool.query(
         'DELETE FROM commissions WHERE id = ANY($1::uuid[])',
         [commissionIds],
       );
     } finally {
       await pool.query('ALTER TABLE commissions ENABLE TRIGGER USER');
+      await pool.query('ALTER TABLE ledger_entries ENABLE TRIGGER USER');
     }
 
     await pool.query(
