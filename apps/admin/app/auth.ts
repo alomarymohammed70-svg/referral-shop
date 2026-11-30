@@ -115,6 +115,44 @@ export function hasWithdrawalManageRole(roles?: string[] | null): boolean {
   return roles.some((role) => (WITHDRAWAL_MANAGE_ROLES as readonly string[]).includes(role));
 }
 
+export type AdminSection =
+  | 'dashboard'
+  | 'users'
+  | 'orders'
+  | 'products'
+  | 'commissions'
+  | 'wallets'
+  | 'ledger-adjustments'
+  | 'withdrawals'
+  | 'audit'
+  | 'notifications';
+
+export function canAccessSection(
+  roles: string[] | null | undefined,
+  section: AdminSection,
+): boolean {
+  if (!roles || !Array.isArray(roles)) return false;
+  switch (section) {
+    case 'dashboard':
+    case 'notifications':
+      return hasAdminRole(roles);
+    case 'products':
+      return hasProductRole(roles);
+    case 'orders':
+      return roles.some((r) => ['order_employee', 'system_manager', 'system_owner'].includes(r));
+    case 'commissions':
+    case 'wallets':
+    case 'ledger-adjustments':
+    case 'withdrawals':
+      return hasWithdrawalManageRole(roles);
+    case 'users':
+    case 'audit':
+      return roles.some((r) => ['system_manager', 'system_owner'].includes(r));
+    default:
+      return false;
+  }
+}
+
 export function hasRoleManageRole(roles?: string[] | null): boolean {
   if (!roles || !Array.isArray(roles)) return false;
   return roles.includes('system_owner');
@@ -160,7 +198,7 @@ export async function getCurrentUser(apiBase = API_BASE): Promise<CurrentUser | 
     if (response.status === 403) {
       throw new AuthError(403, 'غير مصرح لك بالوصول إلى لوحة الإدارة — يتطلب دورًا إداريًا');
     }
-    throw new Error(`فشل التحقق من الجلسة (HTTP ${response.status})`);
+    throw new AuthError(response.status, `فشل التحقق من الجلسة (HTTP ${response.status})`);
   }
 
   const data = await response.json();

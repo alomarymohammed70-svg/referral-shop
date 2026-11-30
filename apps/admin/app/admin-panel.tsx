@@ -7,6 +7,7 @@ import {
   AuthError,
   CurrentUser,
   ROLE_LABELS,
+  canAccessSection,
   formatRoleLabels,
   getCurrentUser,
   hasAdminRole,
@@ -64,6 +65,7 @@ export function buildAdminSectionPath(
   query: string,
   limit: number,
   offset: number,
+  auditFilters?: { action?: string; entity?: string },
 ): string {
   if (target === 'dashboard') return '/admin/dashboard';
   const safeLimit = Math.min(Math.max(Math.floor(limit), 1), 100);
@@ -75,6 +77,10 @@ export function buildAdminSectionPath(
   if (target === 'users' && query.trim()) {
     params.set('search', query.trim());
   }
+  if (target === 'audit') {
+    if (auditFilters?.action?.trim()) params.set('action', auditFilters.action.trim());
+    if (auditFilters?.entity?.trim()) params.set('entity', auditFilters.entity.trim());
+  }
   return `/admin/${target}?${params.toString()}`;
 }
 
@@ -85,11 +91,14 @@ export default function AdminPanel({
 }: {
   initialSection?: Section;
   initialUser?: CurrentUser | null;
-  initialAuthStatus?: 'checking' | 'authenticated' | 'unauthenticated' | 'forbidden';
+  initialAuthStatus?: 'checking' | 'authenticated' | 'unauthenticated' | 'forbidden' | 'error';
 }) {
-  const [authStatus, setAuthStatus] = useState<'checking' | 'authenticated' | 'unauthenticated' | 'forbidden'>(
+  const [authStatus, setAuthStatus] = useState<
+    'checking' | 'authenticated' | 'unauthenticated' | 'forbidden' | 'error'
+  >(
     initialAuthStatus ?? (initialUser ? (hasAdminRole(initialUser.roles) ? 'authenticated' : 'forbidden') : 'checking'),
   );
+  const [authError, setAuthError] = useState('');
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(initialUser);
   const [section, setSection] = useState<Section>(initialSection);
   const [data, setData] = useState<any>(null);
@@ -101,8 +110,11 @@ export default function AdminPanel({
   const [selectedWithdrawal, setSelectedWithdrawal] = useState<any | null>(null);
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
+  const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditEntityFilter, setAuditEntityFilter] = useState('');
   const [pageLimit, setPageLimit] = useState(20);
   const [pageOffset, setPageOffset] = useState(0);
   const pendingTransferKeysRef = useRef(new WithdrawalTransferIdempotencyStore());
@@ -121,34 +133,44 @@ export default function AdminPanel({
     { id: 'notifications', label: 'التنبيهات', path: '/notifications' },
   ];
 
+  async function runAuthCheck(isActive: () => boolean = () => true) {
+    setAuthStatus('checking');
+    setAuthError('');
+    try {
+      const user = await getCurrentUser();
+      if (!isActive()) return;
+      if (!user) {
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      if (!hasAdminRole(user.roles)) {
+        setCurrentUser(user);
+        setAuthStatus('forbidden');
+        return;
+      }
+      setCurrentUser(user);
+      setAuthStatus('authenticated');
+    } catch (err: unknown) {
+      if (!isActive()) return;
+      if (err instanceof AuthError && err.statusCode === 403) {
+        setAuthStatus('forbidden');
+        return;
+      }
+      if (err instanceof AuthError && err.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        return;
+      }
+      setAuthError(
+        err instanceof Error ? err.message : 'تعذر الاتصال بالخادم للتحقق من الجلسة',
+      );
+      setAuthStatus('error');
+    }
+  }
+
   useEffect(() => {
     if (initialAuthStatus) return;
     let active = true;
-    async function checkAuth() {
-      try {
-        const user = await getCurrentUser();
-        if (!active) return;
-        if (!user) {
-          setAuthStatus('unauthenticated');
-          return;
-        }
-        if (!hasAdminRole(user.roles)) {
-          setCurrentUser(user);
-          setAuthStatus('forbidden');
-          return;
-        }
-        setCurrentUser(user);
-        setAuthStatus('authenticated');
-      } catch (err: unknown) {
-        if (!active) return;
-        if (err instanceof AuthError && err.statusCode === 403) {
-          setAuthStatus('forbidden');
-        } else {
-          setAuthStatus('unauthenticated');
-        }
-      }
-    }
-    void checkAuth();
+    void runAuthCheck(() => active);
     return () => {
       active = false;
     };
@@ -159,7 +181,14 @@ export default function AdminPanel({
       setPageOffset(0);
       setSelectedUser(null);
       setSelectedProduct(null);
-      void load(section, section === 'users' ? search : '', 0, pageLimit);
+      setSelectedOrder(null);
+      void load(
+        section,
+        section === 'users' ? search : '',
+        0,
+        pageLimit,
+        section === 'audit' ? { action: auditActionFilter, entity: auditEntityFilter } : undefined,
+      );
     }
   }, [section, authStatus]);
 
@@ -168,8 +197,13 @@ export default function AdminPanel({
     query = search,
     offset = pageOffset,
     limit = pageLimit,
+    auditFilters?: { action?: string; entity?: string },
   ) {
-    const path = buildAdminSectionPath(target, query, limit, offset);
+    const resolvedAuditFilters =
+      target === 'audit'
+        ? (auditFilters ?? { action: auditActionFilter, entity: auditEntityFilter })
+        : undefined;
+    const path = buildAdminSectionPath(target, query, limit, offset, resolvedAuditFilters);
     if (inFlightRequestRef.current === path) return;
     inFlightRequestRef.current = path;
     const seq = ++requestSeqRef.current;
@@ -206,14 +240,26 @@ export default function AdminPanel({
   }
 
   async function updateUser(id: string, status: 'active' | 'suspended') {
-    const reason = window.prompt(status === 'active' ? 'سبب التفعيل' : 'سبب التعطيل');
-    if (!reason) return;
+    if (actionLoadingId) return;
+    const reason =
+      typeof window !== 'undefined' && typeof window.prompt === 'function'
+        ? window.prompt(status === 'active' ? 'سبب التفعيل (5 أحرف على الأقل):' : 'سبب التعطيل (5 أحرف على الأقل):')
+        : null;
+    if (reason === null) return;
+    if (reason.trim().length < 5) {
+      setError('سبب تعديل حالة المستخدم إلزامي ويجب ألا يقل عن 5 أحرف');
+      return;
+    }
+    setActionLoadingId(id);
+    setError('');
+    setSuccessMessage('');
     try {
       await api(`/admin/users/${id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ status, reason }),
+        body: JSON.stringify({ status, reason: reason.trim() }),
       });
-      await load('users', search);
+      setSuccessMessage(status === 'active' ? 'تم تفعيل المستخدم بنجاح' : 'تم تعطيل المستخدم بنجاح');
+      await load('users', search, pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -226,6 +272,8 @@ export default function AdminPanel({
         return;
       }
       setError(e instanceof Error ? e.message : 'تعذر تنفيذ العملية');
+    } finally {
+      setActionLoadingId(null);
     }
   }
 
@@ -325,9 +373,12 @@ export default function AdminPanel({
   }
 
   async function markRead(id: string) {
+    if (actionLoadingId) return;
+    setActionLoadingId(id);
+    setError('');
     try {
       await api(`/admin/notifications/${id}/read`, { method: 'POST' });
-      await load('notifications');
+      await load('notifications', '', pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -336,6 +387,30 @@ export default function AdminPanel({
         return;
       }
       setError(e instanceof Error ? e.message : 'تعذر تحديث التنبيه');
+    } finally {
+      setActionLoadingId(null);
+    }
+  }
+
+  async function markAllRead() {
+    if (actionLoadingId) return;
+    setActionLoadingId('notifications-read-all');
+    setError('');
+    setSuccessMessage('');
+    try {
+      await api('/admin/notifications/read-all', { method: 'POST' });
+      setSuccessMessage('تم تحديد جميع التنبيهات كمقروءة');
+      await load('notifications', '', pageOffset, pageLimit);
+    } catch (e: unknown) {
+      if (e instanceof AuthError && e.statusCode === 401) {
+        setAuthStatus('unauthenticated');
+        setCurrentUser(null);
+        setError('انتهت الجلسة أو يجب تسجيل الدخول للمتابعة');
+        return;
+      }
+      setError(e instanceof Error ? e.message : 'تعذر تحديث التنبيهات');
+    } finally {
+      setActionLoadingId(null);
     }
   }
 
@@ -396,7 +471,7 @@ export default function AdminPanel({
       );
       pendingTransferKeysRef.current.clear(storeKey);
       setSuccessMessage(res.message);
-      await load('orders');
+      await load('orders', '', pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -518,7 +593,7 @@ export default function AdminPanel({
       }
       setSuccessMessage(res.message);
       setSelectedWithdrawal(null);
-      await load('withdrawals');
+      await load('withdrawals', '', pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -801,7 +876,7 @@ export default function AdminPanel({
     try {
       const res = await executeApproveAdjustment(id, currentUser?.id, creatorId, api);
       setSuccessMessage(res.message);
-      await load('ledger-adjustments');
+      await load('ledger-adjustments', '', pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -843,7 +918,7 @@ export default function AdminPanel({
     try {
       const res = await executeRejectAdjustment(id, reason, currentUser?.id, creatorId, api);
       setSuccessMessage(res.message);
-      await load('ledger-adjustments');
+      await load('ledger-adjustments', '', pageOffset, pageLimit);
     } catch (e: unknown) {
       if (e instanceof AuthError && e.statusCode === 401) {
         setAuthStatus('unauthenticated');
@@ -939,6 +1014,32 @@ export default function AdminPanel({
     );
   }
 
+  if (authStatus === 'error') {
+    return (
+      <main className="admin-shell" dir="rtl">
+        <div className="workspace" style={{ margin: 'auto', maxWidth: 560, padding: 32 }}>
+          <div className="panel" style={{ padding: 28 }}>
+            <div className="alert error" role="alert">
+              <strong>خطأ في الاتصال أو الخادم:</strong> {authError || 'تعذر التحقق من الجلسة حالياً.'}
+            </div>
+            <button
+              type="button"
+              onClick={() => void runAuthCheck()}
+              className="order-btn order-btn-approve"
+              style={{ padding: '10px 20px', fontSize: '0.95rem', marginTop: 12 }}
+            >
+              إعادة المحاولة
+            </button>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const visibleSections = currentUser
+    ? sections.filter((item) => canAccessSection(currentUser.roles, item.id))
+    : sections;
+
   return (
     <main className="admin-shell">
       <aside className="sidebar">
@@ -949,8 +1050,8 @@ export default function AdminPanel({
             <small>مركز العمليات</small>
           </div>
         </div>
-        <nav>
-          {sections.map((item) => (
+        <nav aria-label="التنقل الرئيسي">
+          {visibleSections.map((item) => (
             <a
               key={item.id}
               href={item.path}
@@ -993,7 +1094,33 @@ export default function AdminPanel({
           </div>
         </header>
         <div className="content">
-          {error && <div className="alert error" role="alert">{error}</div>}
+          {error && (
+            <div
+              className="alert error"
+              role="alert"
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                className="link"
+                disabled={loading}
+                onClick={() =>
+                  void load(
+                    section,
+                    section === 'users' ? search : '',
+                    pageOffset,
+                    pageLimit,
+                    section === 'audit'
+                      ? { action: auditActionFilter, entity: auditEntityFilter }
+                      : undefined,
+                  )
+                }
+              >
+                إعادة المحاولة
+              </button>
+            </div>
+          )}
           {successMessage && <div className="alert success" role="status">{successMessage}</div>}
           {section === 'products' && hasProductRole(currentUser?.roles) && (
             <div className="toolbar" style={{ marginBottom: 16 }}>
@@ -1049,6 +1176,34 @@ export default function AdminPanel({
               </button>
             </div>
           )}
+          {section === 'audit' && (
+            <div className="toolbar" aria-label="تصفية سجل التدقيق">
+              <input
+                aria-label="تصفية حسب الحدث"
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+                placeholder="تصفية بالحدث (مثال: order.approved)"
+              />
+              <input
+                aria-label="تصفية حسب الكيان"
+                value={auditEntityFilter}
+                onChange={(e) => setAuditEntityFilter(e.target.value)}
+                placeholder="تصفية بالكيان (مثال: order, user)"
+              />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() =>
+                  void load('audit', '', 0, pageLimit, {
+                    action: auditActionFilter,
+                    entity: auditEntityFilter,
+                  })
+                }
+              >
+                تطبيق الفلتر
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="state">جارٍ تحميل البيانات…</div>
           ) : (
@@ -1063,7 +1218,10 @@ export default function AdminPanel({
               onAssignRole={handleAssignRole}
               onRemoveRole={handleRemoveRole}
               onRead={markRead}
+              onMarkAllRead={markAllRead}
               onOrderAction={handleOrderAction}
+              selectedOrder={selectedOrder}
+              onSelectOrder={setSelectedOrder}
               onWithdrawalAction={handleWithdrawalAction}
               selectedWithdrawal={selectedWithdrawal}
               onSelectWithdrawal={setSelectedWithdrawal}
@@ -1090,6 +1248,9 @@ export default function AdminPanel({
                     section === 'users' ? search : '',
                     Math.max(pageOffset - pageLimit, 0),
                     pageLimit,
+                    section === 'audit'
+                      ? { action: auditActionFilter, entity: auditEntityFilter }
+                      : undefined,
                   )
                 }
               >
@@ -1112,6 +1273,9 @@ export default function AdminPanel({
                     section === 'users' ? search : '',
                     pageOffset + pageLimit,
                     pageLimit,
+                    section === 'audit'
+                      ? { action: auditActionFilter, entity: auditEntityFilter }
+                      : undefined,
                   )
                 }
               >
@@ -1125,7 +1289,15 @@ export default function AdminPanel({
                   value={pageLimit}
                   onChange={(e) => {
                     const nextLimit = Math.min(Math.max(Number(e.target.value), 1), 100);
-                    void load(section, section === 'users' ? search : '', 0, nextLimit);
+                    void load(
+                      section,
+                      section === 'users' ? search : '',
+                      0,
+                      nextLimit,
+                      section === 'audit'
+                        ? { action: auditActionFilter, entity: auditEntityFilter }
+                        : undefined,
+                    );
                   }}
                 >
                   <option value={20}>20</option>
@@ -1142,6 +1314,9 @@ export default function AdminPanel({
                     section === 'users' ? search : '',
                     pageOffset,
                     pageLimit,
+                    section === 'audit'
+                      ? { action: auditActionFilter, entity: auditEntityFilter }
+                      : undefined,
                   )
                 }
               >
@@ -1166,7 +1341,10 @@ export function RenderSection({
   onAssignRole,
   onRemoveRole,
   onRead,
+  onMarkAllRead,
   onOrderAction,
+  selectedOrder,
+  onSelectOrder,
   onWithdrawalAction,
   selectedWithdrawal,
   onSelectWithdrawal,
@@ -1191,7 +1369,10 @@ export function RenderSection({
   onAssignRole?: ((id: string, role: string) => void) | undefined;
   onRemoveRole?: ((id: string, role: string) => void) | undefined;
   onRead: (id: string) => void;
+  onMarkAllRead?: (() => void) | undefined;
   onOrderAction?: ((id: string, action: 'approve' | 'reject' | 'complete' | 'cancel') => void) | undefined;
+  selectedOrder?: any | null | undefined;
+  onSelectOrder?: ((order: any | null) => void) | undefined;
   onWithdrawalAction?: ((id: string, action: 'approve' | 'reject' | 'confirm-transfer' | 'fail') => void) | undefined;
   selectedWithdrawal?: any | null | undefined;
   onSelectWithdrawal?: ((withdrawal: any | null) => void) | undefined;
@@ -1218,18 +1399,25 @@ export function RenderSection({
     const recentRows = Array.isArray(data.recent) ? data.recent : [];
     const showRecentAudit =
       canViewAudit || (currentUser == null && recentRows.length > 0);
+    const baseCards: [string, unknown][] = [
+      ['المستخدمون', m.users],
+      ['المنتجات النشطة', m.products],
+      ['طلبات معلقة', m.pending],
+      ['طلبات مكتملة', m.completed],
+    ];
+    if (m.withdrawals !== undefined) {
+      baseCards.push(['سحوبات قيد المعالجة', m.withdrawals]);
+    }
+    if (m.withdrawal_amount !== undefined) {
+      baseCards.push(['مبالغ السحب', `${m.withdrawal_amount} YER`]);
+    }
+    if (m.commissions !== undefined) {
+      baseCards.push(['إجمالي العمولات', `${m.commissions} YER`]);
+    }
     return (
       <>
         <div className="metric-grid">
-          {[
-            ['المستخدمون', m.users],
-            ['المنتجات النشطة', m.products],
-            ['طلبات معلقة', m.pending],
-            ['طلبات مكتملة', m.completed],
-            ['سحوبات قيد المعالجة', m.withdrawals],
-            ['مبالغ السحب', `${m.withdrawal_amount ?? '0'} YER`],
-            ['إجمالي العمولات', `${m.commissions ?? '0'} YER`],
-          ].map(([label, value]) => (
+          {baseCards.map(([label, value]) => (
             <div className="metric" key={String(label)}>
               <span>{label}</span>
               <strong>{String(value ?? 0)}</strong>
@@ -1244,22 +1432,43 @@ export function RenderSection({
       </>
     );
   }
-  if (section === 'notifications')
+  if (section === 'notifications') {
+    const unreadCount = pagedRows.filter((row) => !row.is_read).length;
     return (
-      <Panel title="التنبيهات">
+      <Panel title={`التنبيهات (غير مقروءة: ${unreadCount})`}>
+        {unreadCount > 0 && onMarkAllRead && (
+          <div className="toolbar" style={{ marginBottom: 12 }}>
+            <button
+              type="button"
+              className="order-btn order-btn-approve"
+              disabled={actionLoadingId === 'notifications-read-all'}
+              onClick={onMarkAllRead}
+            >
+              {actionLoadingId === 'notifications-read-all'
+                ? 'جارٍ التحديث…'
+                : 'تحديد الكل كمقروء'}
+            </button>
+          </div>
+        )}
         <Table
           rows={pagedRows}
-          columns={['type', 'title', 'is_read', 'created_at']}
+          columns={['type', 'title', 'body', 'is_read', 'created_at']}
           action={(row: any) =>
             !row.is_read && (
-              <button className="link" onClick={() => onRead(row.id)}>
-                تحديد كمقروء
+              <button
+                type="button"
+                className="link"
+                disabled={actionLoadingId === row.id || actionLoadingId === 'notifications-read-all'}
+                onClick={() => onRead(row.id)}
+              >
+                {actionLoadingId === row.id ? 'جارٍ…' : 'تحديد كمقروء'}
               </button>
             )
           }
         />
       </Panel>
     );
+  }
   if (section === 'users') {
     const canManageRoles = hasRoleManageRole(currentUser?.roles);
     return (
@@ -1329,6 +1538,12 @@ export function RenderSection({
   if (section === 'orders')
     return (
       <Panel title={sectionsLabel(section)}>
+        {selectedOrder && (
+          <OrderDetailsPanel
+            order={selectedOrder}
+            onClose={() => onSelectOrder?.(null)}
+          />
+        )}
         <Table
           rows={pagedRows}
           columns={['orderNumber', 'customerPhoneSnapshot', 'status', 'totalAmount', 'createdAt']}
@@ -1336,6 +1551,7 @@ export function RenderSection({
             <OrderActionButtons
               order={row}
               disabled={actionLoadingId === row.id}
+              onDetails={() => onSelectOrder?.(row)}
               onAction={(action) => onOrderAction?.(row.id, action)}
             />
           )}
@@ -1455,8 +1671,19 @@ export function RenderSection({
     return (
       <Panel title="سجل التدقيق غير القابل للتعديل">
         <Table
-          rows={pagedRows}
-          columns={['phone_number_e164', 'action', 'entity_type', 'created_at']}
+          rows={pagedRows.map((row) => ({
+            ...row,
+            action_display: formatAuditAction(row?.action),
+            metadata_preview: formatAuditMetadata(row?.metadata),
+          }))}
+          columns={[
+            'phone_number_e164',
+            'action_display',
+            'entity_type',
+            'entity_id',
+            'metadata_preview',
+            'created_at',
+          ]}
         />
       </Panel>
     );
@@ -1469,20 +1696,78 @@ export function RenderSection({
   );
 }
 
+export function OrderDetailsPanel({
+  order,
+  onClose,
+}: {
+  order: any;
+  onClose: () => void;
+}) {
+  if (!order) return null;
+  const items: any[] = Array.isArray(order?.items) ? order.items : [];
+  return (
+    <div
+      className="panel"
+      style={{ marginBottom: 16, padding: 16, border: '1px solid #cbd5e1', borderRadius: 8 }}
+      aria-label="تفاصيل الطلب"
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+        <strong>تفاصيل الطلب: {order.orderNumber ?? order.id}</strong>
+        <button type="button" className="link" onClick={onClose}>
+          إغلاق
+        </button>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8, marginBottom: 12, fontSize: '0.9rem' }}>
+        <div><strong>الحالة:</strong> {order.status}</div>
+        <div><strong>هاتف العميل:</strong> <span dir="ltr">{order.customerPhoneSnapshot ?? '—'}</span></div>
+        <div><strong>الإجمالي:</strong> {order.totalAmount} {order.currency ?? 'YER'}</div>
+        {order.rejectionReason && (
+          <div><strong>سبب الرفض:</strong> {String(order.rejectionReason)}</div>
+        )}
+        {order.cancellationReason && (
+          <div><strong>سبب الإلغاء:</strong> {String(order.cancellationReason)}</div>
+        )}
+      </div>
+      {items.length === 0 ? (
+        <div className="muted">لا توجد عناصر مسجلة لهذا الطلب.</div>
+      ) : (
+        <Table
+          rows={items}
+          columns={['productNameSnapshot', 'quantity', 'unitPriceSnapshot', 'lineTotal']}
+        />
+      )}
+    </div>
+  );
+}
+
 export function OrderActionButtons({
   order,
   disabled = false,
+  onDetails,
   onAction,
 }: {
   order: any;
   disabled?: boolean;
+  onDetails?: () => void;
   onAction?: (action: 'approve' | 'reject' | 'complete' | 'cancel') => void;
 }) {
   const status = String(order?.status || '').toUpperCase();
+  const detailsButton = onDetails ? (
+    <button
+      type="button"
+      className="link"
+      disabled={disabled}
+      onClick={onDetails}
+      title="عرض تفاصيل الطلب"
+    >
+      التفاصيل
+    </button>
+  ) : null;
 
   if (status === 'PENDING') {
     return (
       <div className="order-actions">
+        {detailsButton}
         <button
           type="button"
           className="order-btn order-btn-approve"
@@ -1517,6 +1802,7 @@ export function OrderActionButtons({
   if (status === 'APPROVED') {
     return (
       <div className="order-actions">
+        {detailsButton}
         <button
           type="button"
           className="order-btn order-btn-complete"
@@ -1539,7 +1825,8 @@ export function OrderActionButtons({
     );
   }
 
-  return null;
+  if (!detailsButton) return null;
+  return <div className="order-actions">{detailsButton}</div>;
 }
 
 export async function executeOrderLifecycleAction(
@@ -2817,9 +3104,62 @@ export function columnLabel(value: string) {
         ledger_entry_id: 'قيد الأستاذ',
         adjustment_id: 'معرف التسوية',
         roles_display: 'الأدوار',
+        action_display: 'الحدث',
+        entity_id: 'معرف الكيان',
+        metadata_preview: 'التفاصيل',
+        body: 'النص',
+        productNameSnapshot: 'المنتج',
+        quantity: 'الكمية',
+        unitPriceSnapshot: 'سعر الوحدة',
+        lineTotal: 'المجموع',
       } as Record<string, string>
     )[value] ?? value
   );
+}
+
+export const AUDIT_ACTION_LABELS: Record<string, string> = {
+  'user.activated': 'تفعيل مستخدم',
+  'user.deactivated': 'تعطيل مستخدم',
+  'user.role_assigned': 'منح دور لمستخدم',
+  'user.role_removed': 'إزالة دور من مستخدم',
+  'product.created': 'إنشاء منتج',
+  'product.updated': 'تعديل منتج',
+  'product.archived': 'أرشفة منتج',
+  'product.price_created': 'تحديث سعر منتج',
+  'product.image_added': 'إضافة صورة منتج',
+  'product.image_removed': 'حذف صورة منتج',
+  'order.created': 'إنشاء طلب',
+  'order.approved': 'اعتماد طلب',
+  'order.rejected': 'رفض طلب',
+  'order.completed': 'إكمال طلب',
+  'order.cancelled': 'إلغاء طلب',
+  'withdrawal.created': 'إنشاء طلب سحب',
+  'withdrawal.approved': 'اعتماد سحب',
+  'withdrawal.rejected': 'رفض سحب',
+  'withdrawal.transferred': 'تأكيد تحويل سحب',
+  'withdrawal.failed': 'فشل تحويل سحب',
+  'ledger_adjustment.created': 'إنشاء تسوية أستاذ',
+  'ledger_adjustment.approved': 'اعتماد تسوية أستاذ',
+  'ledger_adjustment.rejected': 'رفض تسوية أستاذ',
+  'notification.read': 'قراءة تنبيه',
+  'notification.read_all': 'قراءة جميع التنبيهات',
+};
+
+export function formatAuditAction(action?: string | null): string {
+  if (!action) return '—';
+  return AUDIT_ACTION_LABELS[action] ?? action;
+}
+
+const REDACTED_KEYS = new Set(['password', 'passwordhash', 'token', 'secret', 'sessionid', 'cookie']);
+
+export function formatAuditMetadata(metadata: unknown): string {
+  if (!metadata || typeof metadata !== 'object') return '—';
+  const safeEntries = Object.entries(metadata as Record<string, unknown>).filter(
+    ([key]) => !REDACTED_KEYS.has(key.toLowerCase()),
+  );
+  if (safeEntries.length === 0) return '—';
+  const raw = safeEntries.map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join(' | ');
+  return raw.length > 120 ? `${raw.slice(0, 117)}...` : raw;
 }
 
 export function UserDetailsPanel({
