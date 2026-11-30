@@ -158,14 +158,14 @@ class _ProductDetailsPageState extends ConsumerState<ProductDetailsPage> {
               ? _buildWideLayout(
                   context,
                   product,
-                  selectedImage?.storageKey,
+                  selectedImage?.resolvedImageUrl,
                   priceText,
                   hasPrice,
                 )
               : _buildNarrowLayout(
                   context,
                   product,
-                  selectedImage?.storageKey,
+                  selectedImage?.resolvedImageUrl,
                   priceText,
                   hasPrice,
                 ),
@@ -388,7 +388,7 @@ class _ProductDetailsPageState extends ConsumerState<ProductDetailsPage> {
                 ),
               ),
               child: ProductImageView(
-                imageUrl: images[index].storageKey,
+                imageUrl: images[index].resolvedImageUrl,
                 fit: BoxFit.cover,
                 borderRadius: BorderRadius.circular(10),
               ),

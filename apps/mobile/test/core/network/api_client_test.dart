@@ -74,7 +74,7 @@ void main() {
       expect(capturedRequest.method, equals('GET'));
       expect(
         capturedRequest.url.toString(),
-        equals('http://192.168.0.101:4000/api/health'),
+        equals('${ApiEndpoints.defaultBaseUrl}/api/health'),
       );
       expect(capturedRequest.headers['content-type'], equals('application/json'));
       expect(capturedRequest.headers['accept'], equals('application/json'));

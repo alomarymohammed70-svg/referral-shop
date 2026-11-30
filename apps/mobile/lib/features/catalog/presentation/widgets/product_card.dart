@@ -59,7 +59,7 @@ class ProductCard extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   ProductImageView(
-                    imageUrl: primaryImg?.storageKey,
+                    imageUrl: primaryImg?.resolvedImageUrl,
                     fit: BoxFit.cover,
                     borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
                   ),
