@@ -1,0 +1,178 @@
+name: referralshop-local-staging
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: referralshop-staging-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: referralshop_staging
+      POSTGRES_USER: referralshop_staging
+      POSTGRES_PASSWORD: referralshop_staging_local_only
+    ports:
+      - '15432:5432'
+    volumes:
+      - staging_postgres_data:/var/lib/postgresql/data
+    networks:
+      - staging_net
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U referralshop_staging -d referralshop_staging']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: referralshop-staging-redis
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '16379:6379'
+    volumes:
+      - staging_redis_data:/data
+    networks:
+      - staging_net
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: referralshop-staging-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Local staging simulation uses NODE_ENV=development so local Postgres/storage/OTP
+      # run without external cloud credentials while keeping proxy, CORS, Redis, and
+      # Swagger-disabled settings aligned with staging/production.
+      NODE_ENV: development
+      API_PORT: 4000
+      API_HOST: 0.0.0.0
+      TRUST_PROXY: 'true'
+      SWAGGER_ENABLED: 'false'
+      PUBLIC_WEB_ORIGIN: https://web.staging.localhost:1443
+      PUBLIC_ADMIN_ORIGIN: https://admin.staging.localhost:1443
+      CORS_ORIGINS: https://web.staging.localhost:1443,https://admin.staging.localhost:1443,http://localhost:13000,http://localhost:13001
+      DATABASE_URL: postgresql://referralshop_staging:referralshop_staging_local_only@postgres:5432/referralshop_staging
+      DATABASE_SSL: 'false'
+      REDIS_URL: redis://redis:6379
+      SESSION_COOKIE_NAME: webdev_app_session
+      SESSION_SECRET: local-staging-session-secret-not-for-production-01
+      SESSION_TTL_SECONDS: 2592000
+      SESSION_COOKIE_SECURE: 'false'
+      SESSION_COOKIE_SAME_SITE: lax
+      OTP_PROVIDER: development
+      OTP_HASH_SECRET: local-staging-otp-secret-not-for-production-02
+      OTP_TTL_SECONDS: 300
+      STORAGE_PROVIDER: local
+      STORAGE_LOCAL_DIR: /tmp/referralshop-staging-uploads
+      LOG_LEVEL: info
+      RATE_LIMIT_MAX: 100
+      RATE_LIMIT_WINDOW_MS: 60000
+    ports:
+      - '14000:4000'
+    networks:
+      - staging_net
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: referralshop-staging-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ['node', 'apps/worker/dist/main.js']
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://referralshop_staging:referralshop_staging_local_only@postgres:5432/referralshop_staging
+      REDIS_URL: redis://redis:6379
+    networks:
+      - staging_net
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://api.staging.localhost:1443/api
+    container_name: referralshop-staging-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: https://api.staging.localhost:1443/api
+    ports:
+      - '13000:3000'
+    networks:
+      - staging_net
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: https://api.staging.localhost:1443/api
+    container_name: referralshop-staging-admin
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: https://api.staging.localhost:1443/api
+    ports:
+      - '13001:3001'
+    networks:
+      - staging_net
+
+  proxy:
+    image: caddy:2-alpine
+    container_name: referralshop-staging-proxy
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+      - admin
+    ports:
+      - '1443:443'
+    networks:
+      - staging_net
+    command:
+      - sh
+      - -c
+      - |
+        cat <<'EOF' > /etc/caddy/Caddyfile
+        https://api.staging.localhost:443 {
+          tls internal
+          reverse_proxy api:4000
+        }
+        https://web.staging.localhost:443 {
+          tls internal
+          reverse_proxy web:3000
+        }
+        https://admin.staging.localhost:443 {
+          tls internal
+          reverse_proxy admin:3001
+        }
+        EOF
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+
+volumes:
+  staging_postgres_data:
+  staging_redis_data:
+
+networks:
+  staging_net:
+    driver: bridge
