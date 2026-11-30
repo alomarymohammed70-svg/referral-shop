@@ -7,3 +7,6 @@ allowBuilds:
   sharp: true
   '@nestjs/core': false
   '@scarf/scarf': false
+
+overrides:
+  postcss: '>=8.5.23'
